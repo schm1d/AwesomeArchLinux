@@ -42,6 +42,7 @@ AwesomeArchLinux/
 |   +-- lib/
 |   |   +-- aur-review.sh    # Commit-pinned, terminal-reviewed unprivileged AUR builder
 |   |   +-- nftables.sh      # Shared validated, ownership-scoped nftables persistence
+|   |   +-- ssh-crypto.sh    # Capability-tested hybrid post-quantum SSH key exchanges
 |   |   +-- validation.sh    # Shared hostname/FQDN and email input validators
 |   +-- apparmor/
 |   |   +-- apparmor.sh      # AppArmor profiles for 7 services (sshd log-only until --enforce)
@@ -178,6 +179,19 @@ AwesomeArchLinux/
 - Swap on the LUKS-encrypted LVM volume (no double-crypt wrapper — avoids the systemd-cryptsetup-generator + LVM activation race that triggered `dev-mapper-swap.device` dependency failures on first boot)
 - **Optional per-user home encryption** &mdash; [`hardening/fscrypt/`](hardening/fscrypt/) layers ext4 fscrypt on top of LUKS, so each user's home is unreadable to root and other users while they are logged out. Tied to the login password via `pam_fscrypt`. Opt-in via `--setup` and `--encrypt-user <name>`.
 
+#### Post-quantum transport configuration
+
+SSH prefers supported ML-KEM/X25519 and SNTRUP/X25519 hybrid key exchanges.
+Classical Curve25519 fallback stays enabled for compatibility; `ssh.sh -q` and
+`ssh_client.sh --require-pq` require hybrid exchanges. nginx inherits OpenSSL's
+current group defaults (hybrid PQ with OpenSSL 3.5+); `nginx.sh --require-pq`
+requires TLS 1.3 and X25519MLKEM768 for its managed TLS policy.
+
+See the [post-quantum configuration and hardening review](hardening/post-quantum/README.md)
+for deployment, verification, compatibility limits and remaining operational checks.
+SSH identity keys, TLS certificates, Secure Boot and TPM authentication are not
+converted to PQ algorithms by these transport settings.
+
 #### Firewall
 
 - **nftables** &mdash; Default deny policy, per-source SSH rate limiting (4 new connections per minute for each client address, so scan noise cannot lock out legitimate logins), stateful connection tracking, drop invalid packets. Configured automatically during installation.
@@ -194,7 +208,7 @@ AwesomeArchLinux/
 
 #### VPN (WireGuard)
 
-- **WireGuard server** &mdash; One-command VPN setup with automatic key generation, pre-shared keys (quantum resistance), and client config files.
+- **WireGuard server** &mdash; One-command VPN setup with automatic key generation, per-peer pre-shared keys (additional symmetric protection; distribute securely), and client config files.
 - **nftables integration** &mdash; Managed rules are inserted into the installer-owned default-deny chains, with one persistent NAT table and no duplicate `PostUp` rules.
 - **Client provisioning** &mdash; QR codes generated for each client config (mobile-friendly via `qrencode`).
 - **Multi-client support** &mdash; Generate any number of clients with unique IPs.
@@ -276,7 +290,7 @@ AwesomeArchLinux/
 
 #### SSH Hardening
 
-- **Server** (`ssh.sh -u <user> [-p <port>]`) &mdash; Generates host keys (Ed25519 + RSA 4096) on the first run or when they are missing or weak (`-r` forces new ones; fingerprints are printed), writes a complete hardened `sshd_config` with post-quantum KEX (`sntrup761x25519-sha512`), AEAD-only ciphers (ChaCha20-Poly1305, AES-256-GCM, AES-128-GCM), ETM-only MACs, public-key-only authentication (passwords disabled), all forwarding disabled (`DisableForwarding yes`), strict session limits (MaxSessions 2, MaxAuthTries 3), client alive timeout (300s), VERBOSE logging, revoked keys file, and a legal warning banner. Validates config with `sshd -t` and automatically rolls back on failure. Rate limits via nftables (iptables fallback on legacy VPS kernels).
+- **Server** (`ssh.sh -u <user> [-p <port>]`) &mdash; Generates host keys (Ed25519 + RSA 4096) on the first run or when they are missing or weak (`-r` forces new ones; fingerprints are printed), writes a complete hardened `sshd_config` with capability-tested hybrid post-quantum KEX (ML-KEM/X25519 preferred), AEAD-only ciphers (ChaCha20-Poly1305, AES-256-GCM, AES-128-GCM), ETM-only MACs, public-key-only authentication (passwords disabled), all forwarding disabled (`DisableForwarding yes`), strict session limits (MaxSessions 2, MaxAuthTries 3), client alive timeout (300s), VERBOSE logging, revoked keys file, and a legal warning banner. Validates config with `sshd -t` and automatically rolls back on failure. Rate limits via nftables (iptables fallback on legacy VPS kernels).
 - **Client** (`ssh_client.sh`) &mdash; Generates Ed25519 key pair, configures SSH client with matching modern algorithms, hashes `known_hosts`, assists with public key deployment to servers.
 - **Key Rotation** &mdash; Automated quarterly SSH key rotation via cron.
 - See [`hardening/ssh/README.md`](hardening/ssh/README.md) for algorithm details and testing commands.
@@ -545,7 +559,7 @@ units; hardware daemons also require representative hot-plug coverage.
 #### Hardening Compliance Checker
 
 - **audit-check.sh** &mdash; Validates that all AwesomeArchLinux hardening has been correctly applied.
-- **Profile-aware checks** across 9 categories: kernel hardening (sysctl), filesystem security, authentication, SSH, network, services, boot security, disabled modules, and optional workstation modules (WARN if missing).
+- **Profile-aware checks** across 10 categories: kernel hardening (sysctl), filesystem security, authentication, SSH, post-quantum SSH policy, network, services, boot security, disabled modules, and optional workstation modules (WARN if missing).
 - **Output modes** &mdash; Color-coded terminal output (`[PASS]`/`[FAIL]`/`[WARN]`), `--verbose` for actual values, `--json` for machine-readable output.
 - **Scoring** &mdash; Final pass/fail score with percentage.
 
@@ -615,7 +629,7 @@ recovery-aware migration.
 | Script | Description |
 |--------|-------------|
 | `utils/aide-config.sh` | AIDE file integrity monitoring with custom rules and daily systemd timer |
-| `utils/audit-check.sh` | Profile-aware hardening compliance checker (dynamic service validation, 9 categories, JSON output) |
+| `utils/audit-check.sh` | Profile-aware hardening compliance checker (dynamic service validation, 10 categories, JSON output) |
 | `utils/backup.sh` | Encrypted borg backups with configurable retention and systemd timer |
 | `utils/docker.sh` | Docker/Podman hardening (rootless Podman default, hardened Docker option) |
 | `utils/monitoring.sh` | Prometheus node_exporter + optional Prometheus server + Grafana |

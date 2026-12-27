@@ -292,6 +292,7 @@ verify_local_components() {
         "$SCRIPT_DIR/../utils/aide-config.sh"
         "$SCRIPT_DIR/../hardening/lib/aur-review.sh"
         "$SCRIPT_DIR/../hardening/lib/nftables.sh"
+        "$SCRIPT_DIR/../hardening/lib/ssh-crypto.sh"
         "$SCRIPT_DIR/../hardening/ssh/ssh.sh"
     )
     local -A checked=() reported=()
@@ -1601,11 +1602,11 @@ create_install_env() {
 
 stage_ssh_components() {
     local target_root="$1"
-    # Stage both SSH components before vps-chroot.sh can change authentication.
+    # Stage all SSH components before vps-chroot.sh can change authentication.
     # The single-file download workflow needs the same helper as a local clone.
     # Local files are used only once verify_local_components has accepted them.
     local ssh_component ssh_target
-    for ssh_component in lib/nftables.sh ssh/ssh.sh; do
+    for ssh_component in lib/nftables.sh lib/ssh-crypto.sh ssh/ssh.sh; do
         ssh_target="${target_root%/}/${ssh_component##*/}"
         if [[ "${USE_LOCAL_COMPONENTS:-false}" == true && -r "$SCRIPT_DIR/../hardening/$ssh_component" ]]; then
             install -m 0644 "$SCRIPT_DIR/../hardening/$ssh_component" "$ssh_target"
@@ -1730,7 +1731,7 @@ run_software_hardening() {
         /usr/local/lib/awesomearchlinux/chroot-security.sh \
         /usr/local/share/awesomearchlinux/auditd-attack.rules \
         /root/install-aur-packages.sh /root/aur-review.sh /root/aide-config.sh \
-        "$sysctl_stage"/* /ssh.sh /nftables.sh || true
+        "$sysctl_stage"/* /ssh.sh /nftables.sh /ssh-crypto.sh || true
 
     # Set up environment variables and run
     export _INSTALL_DISK="$PARENT_DISK"
@@ -1752,6 +1753,7 @@ run_software_hardening() {
     shred -zu /sysctl.sh 2>/dev/null || true
     shred -zu /ssh.sh 2>/dev/null || true
     shred -zu /nftables.sh 2>/dev/null || true
+    shred -zu /ssh-crypto.sh 2>/dev/null || true
     rm -rf -- /sysctl-profile
 
     if (( chroot_rc != 0 )); then

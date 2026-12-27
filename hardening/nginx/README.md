@@ -53,7 +53,7 @@ The script can be run again at any time (new domain, changed options, updated de
 | Protocols | TLS 1.2 + TLS 1.3 only |
 | TLS 1.2 Ciphers | ECDHE + AEAD only (AES-128/256-GCM, ChaCha20-Poly1305) |
 | TLS 1.3 Ciphers | Managed by OpenSSL (TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256) |
-| ECDH Curves | X25519, secp384r1, secp256r1 |
+| Key exchange groups | `auto`: linked OpenSSL defaults, including hybrid X25519MLKEM768 on OpenSSL 3.5+ |
 | Certificate | ECDSA P-384 via Let's Encrypt |
 | Session Tickets | Disabled (forward secrecy for TLS 1.2) |
 | Session Cache | 50MB shared, 1-day timeout |
@@ -197,3 +197,26 @@ After running the script:
 - [Mozilla SSL Configuration Generator](https://ssl-config.mozilla.org/)
 - [Certbot — Arch Wiki](https://wiki.archlinux.org/title/Certbot)
 - [systemd service sandboxing](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+
+## Post-quantum TLS
+
+The default `ssl_ecdh_curve auto` preserves the linked TLS library's group
+policy. OpenSSL 3.5+ includes hybrid X25519MLKEM768; older libraries remain usable
+but do not gain PQ support from this setting. Check `nginx -V` for the library
+nginx actually uses and verify a handshake as described in the
+[post-quantum guide](../post-quantum/README.md).
+
+For a controlled client population, `--require-pq` writes TLS 1.3-only policy with
+`ssl_ecdh_curve X25519MLKEM768`. Unsupported builds fail `nginx -t` and the script
+restores its backed-up configuration. Clients without that group cannot connect.
+Existing vhosts can override inherited TLS settings: review `nginx -T` and test
+every TLS listener/SNI name. Rerun without the flag to restore compatibility mode.
+TLS 1.3 early data is explicitly disabled to avoid replayable application requests.
+
+```bash
+sudo ./hardening/nginx/nginx.sh -d example.com --skip-certbot --require-pq
+```
+
+Certificates and their signatures remain conventional; PQ key exchange does
+not make certificate authentication post-quantum. No global OpenSSL provider or
+experimental certificate changes are made.

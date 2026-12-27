@@ -80,6 +80,7 @@ SYSCTL_BUNDLE_FILES=(
 
 for installer_component in "$SCRIPT_DIR/vps-chroot.sh" \
     "$SCRIPT_DIR/../hardening/ssh/ssh.sh" "$SCRIPT_DIR/../hardening/lib/nftables.sh" \
+    "$SCRIPT_DIR/../hardening/lib/ssh-crypto.sh" \
     "$SCRIPT_DIR/install-aur-packages.sh" "$SCRIPT_DIR/../hardening/lib/aur-review.sh" \
     "$SCRIPT_DIR/../utils/aide-config.sh" "$SCRIPT_DIR/lib/chroot-security.sh" \
     "$SCRIPT_DIR/../utils/auditd-attack.rules"; do
@@ -856,6 +857,7 @@ chmod 0755 "$SYSCTL_STAGING_DIR/sysctl.sh"
 
 # ssh.sh resolves the helper beside itself when staged at the chroot root.
 install -m 0644 "$SCRIPT_DIR/../hardening/lib/nftables.sh" /mnt/nftables.sh
+install -m 0644 "$SCRIPT_DIR/../hardening/lib/ssh-crypto.sh" /mnt/ssh-crypto.sh
 install -m 0755 "$SCRIPT_DIR/../hardening/ssh/ssh.sh" /mnt/ssh.sh
 
 install -Dm0644 "$SCRIPT_DIR/lib/chroot-security.sh" /mnt/usr/local/lib/awesomearchlinux/chroot-security.sh
@@ -949,7 +951,7 @@ echo -e "${BBlue}Performing cleanup...${NC}"
 log_action "Performing cleanup."
 
 # Clean up scripts copied into chroot
-for f in /mnt/vps-chroot.sh /mnt/set-install-vars.sh /mnt/sysctl.sh /mnt/sysctl-profile.conf /mnt/ssh.sh /mnt/nftables.sh; do
+for f in /mnt/vps-chroot.sh /mnt/set-install-vars.sh /mnt/sysctl.sh /mnt/sysctl-profile.conf /mnt/ssh.sh /mnt/nftables.sh /mnt/ssh-crypto.sh; do
     [[ -f "$f" ]] && shred -vzu "$f" 2>/dev/null || true
 done
 rm -rf -- /mnt/sysctl-profile

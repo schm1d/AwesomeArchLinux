@@ -1074,7 +1074,7 @@ Host ${HOSTNAME}
   User ${USERNAME}
   IdentityFile ${SSH_KEY_FILE}
   HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
-  KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512
+  # Inherit the capability-tested hybrid PQ policy from /etc/ssh/ssh_config.
   Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
   MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
 EOF
@@ -1949,6 +1949,7 @@ echo -e "${BBlue}Installation completed! You can reboot the system now.${NC}"
 # remain resumable via recovery-mount.sh
 shred -u /ssh.sh 2>/dev/null || true
 shred -u /nftables.sh 2>/dev/null || true
+shred -u /ssh-crypto.sh 2>/dev/null || true
 # Leave a small permanent record of the install profile. /root/.install-env is
 # removed below (it holds install-time details), and utils/audit-check.sh must
 # not have to guess from "runs in a VM" whether this is a workstation or a VPS.

@@ -580,6 +580,43 @@ check_ssh_hardening() {
     fi
 }
 
+check_ssh_post_quantum() {
+    category_header "SSH Post-Quantum Key Exchange"
+    if ! command -v sshd >/dev/null 2>&1; then
+        result_warn "Cannot check SSH post-quantum policy: sshd is unavailable" "install openssh"
+        return
+    fi
+    local effective algorithms algorithm first has_pq=false has_classical=false
+    if ! effective=$(sshd -T 2>/dev/null) || [[ -z "$effective" ]]; then
+        result_fail "Cannot validate effective sshd configuration" "run sudo sshd -t; static configuration is not proof of effective policy"
+        return
+    fi
+    algorithms=$(awk 'tolower($1) == "kexalgorithms" { print $2; exit }' <<< "$effective")
+    local -a kex=()
+    IFS=, read -r -a kex <<< "$algorithms"
+    first="${kex[0]:-}"
+    for algorithm in "${kex[@]}"; do
+        case "$algorithm" in
+            mlkem768x25519-sha256|sntrup761x25519-sha512|sntrup761x25519-sha512@openssh.com) has_pq=true ;;
+            *) has_classical=true ;;
+        esac
+    done
+    if [[ "$has_pq" != true ]]; then
+        result_warn "No supported hybrid post-quantum KEX enabled in sshd" "${algorithms:-missing KexAlgorithms}"
+        return
+    fi
+    case "$first" in
+        mlkem768x25519-sha256|sntrup761x25519-sha512|sntrup761x25519-sha512@openssh.com)
+            result_pass "sshd offers hybrid post-quantum KEX first ($first)" ;;
+        *) result_warn "Hybrid post-quantum KEX is available but not listed first" "$algorithms" ;;
+    esac
+    if [[ "$has_classical" == true ]]; then
+        result_warn "SSH permits classical fallback; PQ is not required for every session" "client preference determines negotiation; inspect ssh -vv output"
+    else
+        result_pass "sshd requires hybrid post-quantum KEX"
+    fi
+}
+
 # Effective DNSOverTLS= value of systemd-resolved. The last assignment wins, so
 # a later drop-in with DNSOverTLS=no must not be reported as "active" just
 # because an earlier file says yes.
@@ -1040,7 +1077,7 @@ print_summary() {
     echo ""
 
     if (( FAIL_COUNT == 0 && WARN_COUNT == 0 )); then
-        printf "  %bAll checks passed. System is fully hardened.%b\n" "$C_GREEN" "$C_NC"
+        printf "  %bAll implemented checks passed; this is not a complete security assessment.%b\n" "$C_GREEN" "$C_NC"
     elif (( FAIL_COUNT == 0 )); then
         printf "  %bNo failures, but %d warning(s) to review.%b\n" "$C_YELLOW" "$WARN_COUNT" "$C_NC"
     else
@@ -1067,6 +1104,7 @@ main() {
     check_filesystem_security
     check_authentication
     check_ssh_hardening
+    check_ssh_post_quantum
     check_network_security
     check_service_security
     check_boot_security

@@ -132,7 +132,7 @@ test_ssh_component_staging() {
     # local:     a checkout next to the script that verify_local_components
     #            accepted (USE_LOCAL_COMPONENTS=true): staged from disk.
     # untrusted: the same files are there but were not accepted: they must not
-    #            be used, both components are downloaded.
+    #            be used, all components are downloaded.
     # download:  single-file download, nothing next to the script.
     local mode
     for mode in local untrusted download; do
@@ -147,13 +147,15 @@ test_ssh_component_staging() {
             assert_eq "$calls" "" "local: an accepted checkout is staged from disk, nothing is downloaded"
         else
             assert_eq "$calls" \
-                $'https://example.invalid/some-ref/hardening/lib/nftables.sh\nhttps://example.invalid/some-ref/hardening/ssh/ssh.sh' \
-                "$mode: both components are downloaded from the selected ref"
+                $'https://example.invalid/some-ref/hardening/lib/nftables.sh\nhttps://example.invalid/some-ref/hardening/lib/ssh-crypto.sh\nhttps://example.invalid/some-ref/hardening/ssh/ssh.sh' \
+                "$mode: all components are downloaded from the selected ref"
         fi
         cmp -s "$tmp/stage/ssh.sh" "$REPO_ROOT/hardening/ssh/ssh.sh" || fail "$mode: staged ssh.sh differs from the source"
         cmp -s "$tmp/stage/nftables.sh" "$REPO_ROOT/hardening/lib/nftables.sh" || fail "$mode: staged nftables.sh differs from the source"
         assert_file_mode "$tmp/stage/ssh.sh" "755"
         assert_file_mode "$tmp/stage/nftables.sh" "644"
+        cmp -s "$tmp/stage/ssh-crypto.sh" "$REPO_ROOT/hardening/lib/ssh-crypto.sh" || fail "$mode: staged SSH crypto helper differs"
+        assert_file_mode "$tmp/stage/ssh-crypto.sh" "644"
         local help_out
         help_out="$(bash "$tmp/stage/ssh.sh" -h)"
         assert_contains "$help_out" "Usage:"
@@ -175,6 +177,11 @@ test_ssh_component_staging() {
     err_out="$(bash "$tmp2/ssh.sh" -h 2>&1 >/dev/null)" || rc=$?
     assert_eq "$rc" "1"
     assert_contains "$err_out" "nftables.sh"
+    cp "$REPO_ROOT/hardening/lib/nftables.sh" "$tmp2/"
+    rc=0
+    err_out="$(bash "$tmp2/ssh.sh" -h 2>&1 >/dev/null)" || rc=$?
+    assert_eq "$rc" "1"
+    assert_contains "$err_out" "ssh-crypto.sh"
     rm -rf -- "$tmp2"
 }
 
@@ -280,7 +287,7 @@ test_local_components_need_a_private_checkout() {
     new_checkout() {
         mkdir -p "$1/checkout/base" "$1/checkout/hardening/lib" "$1/checkout/hardening/ssh"
         printf '#!/usr/bin/env bash\n' > "$1/checkout/base/vps-chroot.sh"
-        cp "$REPO_ROOT/hardening/lib/nftables.sh" "$1/checkout/hardening/lib/"
+        cp "$REPO_ROOT/hardening/lib/nftables.sh" "$REPO_ROOT/hardening/lib/ssh-crypto.sh" "$1/checkout/hardening/lib/"
         # The staged copy is recognisable: it can only have come from here.
         { cat "$REPO_ROOT/hardening/ssh/ssh.sh"; printf '# local checkout copy\n'; } > "$1/checkout/hardening/ssh/ssh.sh"
         chmod -R go-w "$1/checkout"
@@ -337,7 +344,7 @@ test_local_components_need_a_private_checkout() {
     out="$(run_local_component_check "$tmp")" || rc=$?
     assert_eq "$rc" "0" "single-file download is not an error: $out"
     assert_contains "$out" "USE_LOCAL_COMPONENTS=false"
-    assert_eq "$(wc -l < "$tmp/curl-calls" | tr -d ' ')" "2" "both SSH components are downloaded"
+    assert_eq "$(wc -l < "$tmp/curl-calls" | tr -d ' ')" "3" "all SSH components are downloaded"
     rm -rf -- "$tmp"
 }
 

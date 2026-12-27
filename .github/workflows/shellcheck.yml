@@ -4,10 +4,13 @@ on:
   # '**.rules': tests/test_chroot_security.sh validates utils/auditd-attack.rules.
   push:
     branches: [main]
-    paths: ['**.sh', '**.rules', '.shellcheckrc', '.github/workflows/shellcheck.yml']
+    paths: ['**.sh', '**.rules', '**.conf', '**.modules', '.shellcheckrc', '.github/workflows/shellcheck.yml']
   pull_request:
     branches: [main]
-    paths: ['**.sh', '**.rules', '.shellcheckrc', '.github/workflows/shellcheck.yml']
+    paths: ['**.sh', '**.rules', '**.conf', '**.modules', '.shellcheckrc', '.github/workflows/shellcheck.yml']
+
+permissions:
+  contents: read
 
 jobs:
   shellcheck:
@@ -24,7 +27,7 @@ jobs:
       # syscall names against. A test that would skip for a missing tool
       # fails in CI instead (see skips_are_failures in tests/lib.sh).
       - name: Install ShellCheck and test dependencies
-        run: sudo apt-get update && sudo apt-get install -y shellcheck gdisk acl uuid-runtime openssl tzdata linux-libc-dev
+        run: sudo apt-get update && sudo apt-get install -y shellcheck gdisk acl uuid-runtime openssl openssh-client nginx tzdata linux-libc-dev
 
       - name: Find and lint all shell scripts
         shell: bash

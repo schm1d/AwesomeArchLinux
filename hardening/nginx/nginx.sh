@@ -12,7 +12,7 @@
 #
 # Usage:       sudo ./nginx.sh -d example.com [-d sub.example.com] [-p 443]
 #                               [-w /var/www/html] [-e admin@example.com]
-#                               [--dry-run] [--skip-certbot] [-h]
+#                               [--dry-run] [--skip-certbot] [--require-pq] [-h]
 #
 # Requirements:
 #   - Arch Linux with pacman
@@ -58,6 +58,9 @@ EMAIL=""
 HTTPS_PORT=443
 DRY_RUN=false
 SKIP_CERTBOT=false
+REQUIRE_PQ=false
+TLS_PROTOCOLS="TLSv1.2 TLSv1.3"
+TLS_GROUPS=auto
 NGINX_CONF="/etc/nginx/nginx.conf"
 SECURITY_CONF="/etc/nginx/snippets/security-headers.conf"
 LEGACY_SECURITY_CONF="/etc/nginx/conf.d/security-headers.conf"
@@ -82,6 +85,7 @@ Optional:
   -p PORT         HTTPS port (default: $HTTPS_PORT)
   --dry-run       Use Let's Encrypt staging server (for testing)
   --skip-certbot  Skip certificate issuance (use existing certs)
+  --require-pq    TLS 1.3 + X25519MLKEM768 only (OpenSSL 3.5+ and PQ clients required)
   -h              Show this help
 
 Examples:
@@ -102,10 +106,16 @@ while [[ $# -gt 0 ]]; do
         -p)          need_arg "$@"; HTTPS_PORT="$2"; shift 2 ;;
         --dry-run)   DRY_RUN=true; shift ;;
         --skip-certbot) SKIP_CERTBOT=true; shift ;;
+        --require-pq) REQUIRE_PQ=true; shift ;;
         -h|--help)   usage ;;
         *)           err "Unknown option: $1" ;;
     esac
 done
+
+if [[ "$REQUIRE_PQ" == true ]]; then
+    TLS_PROTOCOLS="TLSv1.3"
+    TLS_GROUPS=X25519MLKEM768
+fi
 
 # --- Validate ---
 [[ $(id -u) -eq 0 ]] || err "Must be run as root"
@@ -164,6 +174,12 @@ info "All domains: ${DOMAINS[*]}"
 info "Email: $EMAIL"
 info "Webroot: $WEBROOT"
 info "Log: $LOGFILE"
+info "TLS protocols: $TLS_PROTOCOLS; key exchange groups: $TLS_GROUPS"
+if [[ "$REQUIRE_PQ" == false ]]; then
+    info "PQ availability follows nginx's linked TLS library; verify the negotiated group after deployment."
+else
+    warn "PQ-only TLS rejects clients without X25519MLKEM768; verify each existing vhost for overrides."
+fi
 
 # =============================================================================
 # HELPERS
@@ -810,8 +826,8 @@ cat > "$SSL_CONF" <<EOF
 #       ssl_stapling is intentionally disabled.
 # =============================================================================
 
-# --- Protocols: TLS 1.2 + 1.3 only ---
-ssl_protocols TLSv1.2 TLSv1.3;
+# --- Protocols (PQ-only mode disables TLS 1.2) ---
+ssl_protocols ${TLS_PROTOCOLS};
 
 # --- Cipher suites ---
 # TLS 1.3 ciphers are not configurable via ssl_ciphers (handled by OpenSSL).
@@ -819,8 +835,13 @@ ssl_protocols TLSv1.2 TLSv1.3;
 ssl_ciphers 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305';
 ssl_prefer_server_ciphers on;
 
-# --- ECDH curve ---
-ssl_ecdh_curve X25519:secp384r1:secp256r1;
+# --- Key exchange groups ---
+# Inherit the linked TLS library defaults: OpenSSL 3.5+ includes hybrid
+# X25519MLKEM768. A fixed classical curve list disables PQ TLS on new builds.
+# Older libraries remain compatible but do not provide post-quantum KEX.
+ssl_ecdh_curve ${TLS_GROUPS};
+# Keep replayable TLS 1.3 early data disabled for application requests.
+ssl_early_data off;
 
 # --- Session settings ---
 ssl_session_timeout 1d;

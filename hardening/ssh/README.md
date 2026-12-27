@@ -20,7 +20,7 @@ Author: [Bruno Schmid](https://www.linkedin.com/in/schmidbruno/) X: @brulliant
 ### Server Hardening
 
 ```bash
-sudo ./ssh.sh -u <username> [-p <port>] [-k] [-r]
+sudo ./ssh.sh -u <username> [-p <port>] [-k] [-r] [-q]
 ```
 
 | Flag | Description | Default |
@@ -29,6 +29,7 @@ sudo ./ssh.sh -u <username> [-p <port>] [-k] [-r]
 | `-p PORT` | SSH listening port | 22 |
 | `-k` | Skip `authorized_keys` lockout check (bare-metal console installs only; never use on VPS) | off |
 | `-r` | Regenerate the host keys even though an earlier run already created them | off |
+| `-q` | Require hybrid post-quantum KEX for incoming and outgoing SSH; incompatible peers cannot connect | off |
 | `-h` | Show help | — |
 
 The script automatically detects `SUDO_USER` when run via `sudo`, so in most cases:
@@ -71,7 +72,7 @@ Writes a complete hardened `sshd_config` (truncate, not append — avoids first-
 
 **Cryptographic Algorithms (OpenSSH 9.x+ modern):**
 - Host keys: `ssh-ed25519-cert-v01`, `ssh-ed25519`, `rsa-sha2-512`, `rsa-sha2-256`
-- KEX: `sntrup761x25519-sha512` (post-quantum), `curve25519-sha256`, `diffie-hellman-group18-sha512`, `diffie-hellman-group16-sha512`
+- KEX: capability-tested `mlkem768x25519-sha256` first, then supported `sntrup761x25519-sha512` names; Curve25519 fallback by default. `-q` removes classical fallback. Builds with no supported hybrid KEX are refused before changes.
 - Ciphers: `chacha20-poly1305`, `aes256-gcm`, `aes128-gcm` (AEAD only)
 - MACs: `hmac-sha2-512-etm`, `hmac-sha2-256-etm`, `umac-128-etm` (ETM only)
 
@@ -133,10 +134,10 @@ The managed block can only be written to the installer-owned `/etc/nftables.conf
 
 ## What ssh_client.sh Does
 
-1. Checks OpenSSH client version (requires 7.6+)
+1. Queries OpenSSH capabilities and requires a supported hybrid post-quantum exchange
 2. Generates an Ed25519 key pair if one doesn't exist
 3. Optionally copies the public key to the server via `ssh-copy-id`
-4. Writes a hardened `~/.ssh/config` with modern algorithms matching the server
+4. Validates and atomically writes a private `~/.ssh/config`, preserving a backup and other hosts
 5. Hashes `~/.ssh/known_hosts` for privacy
 6. Sets correct permissions on all SSH files (700 for `.ssh/`, 600 for private key, 644 for public key)
 
@@ -246,3 +247,36 @@ After running the script:
 - [OpenSSH security advisories](https://www.openssh.org/security.html)
 - [OpenSSH — ArchWiki](https://wiki.archlinux.org/title/OpenSSH)
 - [Fail2ban limitations and SSH guidance — ArchWiki](https://wiki.archlinux.org/title/Fail2ban)
+
+## Post-quantum policy and client safety
+
+The server script needs both `../lib/nftables.sh` and `../lib/ssh-crypto.sh`
+(or copies beside `ssh.sh` when deployed standalone). Installers stage both.
+The client script needs `../lib/ssh-crypto.sh` from the checkout.
+
+```bash
+# Compatibility mode: hybrid PQ preferred; classical peers can still connect.
+sudo ./hardening/ssh/ssh.sh -u alice
+# Controlled peers only: require hybrid PQ for incoming AND system-wide outgoing SSH.
+sudo ./hardening/ssh/ssh.sh -u alice -q
+# User-specific client setup, after editing its server/user variables:
+./hardening/ssh/ssh_client.sh --require-pq
+```
+
+Before enabling `-q`, test a second connection from every administrative client
+with `ssh -o KexAlgorithms=mlkem768x25519-sha256 alice@server` (or a supported
+SNTRUP hybrid), keep the original session open and retain console access. Key
+presence checks cannot prove that a remote client supports the chosen exchange.
+Rerunning without `-q` restores the compatibility policy. Existing per-user
+`KexAlgorithms` settings take precedence over the system client configuration;
+remove stale overrides or update them. Newly generated installer client files
+inherit the system policy.
+
+`ssh_client.sh` creates `~/.ssh` before key generation, stages configuration in a
+private temporary file, runs `ssh -G` before replacing it, saves a private backup,
+and puts the specific host before wildcard settings. Host authenticity still
+requires checking the fingerprint through a trusted channel.
+
+See the [post-quantum guide](../post-quantum/README.md) for verification, TLS,
+limitations and sources. SSH identity keys remain Ed25519/RSA/FIDO2; this change
+protects key agreement and does not provide post-quantum authentication.

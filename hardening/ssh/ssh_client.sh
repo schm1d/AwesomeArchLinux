@@ -8,7 +8,20 @@
 
 
 set -euo pipefail
-umask 022
+umask 077
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../lib/ssh-crypto.sh
+source "$SCRIPT_DIR/../lib/ssh-crypto.sh"
+PQ_POLICY=prefer
+ALLOW_ROOT=false
+for arg in "$@"; do
+    case "$arg" in
+        --require-pq) PQ_POLICY=required ;;
+        --allow-root) ALLOW_ROOT=true ;;
+        *) echo "Usage: $0 [--require-pq] [--allow-root]" >&2; exit 1 ;;
+    esac
+done
 
 # Set up the variables
 BBlue='\033[1;34m'
@@ -28,21 +41,12 @@ check_ssh_version() {
     SSH_VERSION=$(ssh -V 2>&1)
     echo "SSH Client Version: $SSH_VERSION"
 
-    # Parse the version number
-    if [[ $SSH_VERSION =~ OpenSSH_([0-9]+)\.([0-9]+) ]]; then
-        MAJOR=${BASH_REMATCH[1]}
-        MINOR=${BASH_REMATCH[2]}
-        if (( MAJOR < 7 )) || (( MAJOR == 7 && MINOR < 6 )); then
-            echo -e "${BBlue}Your SSH client version is outdated. Please update to OpenSSH 7.6 or higher.${NC}"
-            exit 1
-        fi
-    else
-        echo "Unable to determine SSH client version."
-        exit 1
-    fi
+    # Capability detection covers backports and custom builds as well as versions.
+    SSH_KEX_ALGORITHMS=$(aal_ssh_kex_algorithms "$PQ_POLICY")
 }
 
 generate_ssh_key() {
+    install -d -m 0700 "$HOME/.ssh"
     if [ ! -f "$KEY_FILE" ]; then
         echo -e "${BBlue}Generating a new SSH key pair ($KEY_TYPE)...${NC}"
         ssh-keygen -t "$KEY_TYPE" -C "$USERNAME" -f "$KEY_FILE"
@@ -68,42 +72,61 @@ copy_public_key() {
 configure_ssh_client() {
     echo -e "${BBlue}Configuring SSH client settings in $CONFIG_FILE...${NC}"
 
-    # Create the config file if it doesn't exist
-    install -d -m 0700 "$HOME/.ssh"
-    [[ -f "$CONFIG_FILE" ]] || ( umask 077 && : > "$CONFIG_FILE" )
+    # Stage privately; a failed parser check leaves the previous config intact.
+    (
+    set -e
+    umask 077
+    config_dir=${CONFIG_FILE%/*}
+    install -d -m 0700 "$config_dir"
+    candidate=$(mktemp "$config_dir/.config.XXXXXX")
+    trap 'rm -f -- "$candidate"' EXIT
+    key_path=${KEY_FILE//\\/\\\\}
+    key_path=${key_path//\"/\\\"}
 
-    # Backup existing config if not already backed up
-    if [ ! -f "${CONFIG_FILE}.bak" ]; then
-        cp "$CONFIG_FILE" "${CONFIG_FILE}.bak"
-    fi
-
-    # Remove any existing "Host myserver" block safely.
-    # Use awk to handle the last-block edge case (sed /^Host myserver$/,/^Host /d
-    # deletes the last block if no subsequent Host block exists).
-    awk '
-        /^[[:space:]]*Host[[:space:]]+myserver([[:space:]]|$)/ { skip=1; next }
-        /^[[:space:]]*(Host|Match)[[:space:]]+/ && skip { skip=0 }
-        !skip
-    ' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
-
-    # Append new configuration (modern ciphers matching the hardened server)
-    cat >> "$CONFIG_FILE" <<EOF
+    # Specific host first: a preceding Host * would otherwise win.
+    cat > "$candidate" <<EOF
 
 Host myserver
     HostName $SERVER_IP
     Port $SSH_PORT
     User $USERNAME
     HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
-    KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512
+    KexAlgorithms $SSH_KEX_ALGORITHMS
     Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
     MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
     PubkeyAuthentication yes
     PasswordAuthentication no
+    ForwardAgent no
+    StrictHostKeyChecking ask
+    HashKnownHosts yes
     IdentitiesOnly yes
-    IdentityFile $KEY_FILE
+    IdentityFile "$key_path"
     ServerAliveInterval 10
     ServerAliveCountMax 2
+
+# Reset scope before preserving the user's other settings.
+Host *
 EOF
+    if [[ -f "$CONFIG_FILE" ]]; then
+        # Replace only a dedicated myserver block; preserve multi-host blocks.
+        awk '
+            tolower($0) ~ /^[[:space:]]*host[[:space:]]+myserver[[:space:]]*(#.*)?$/ { skip=1; next }
+            tolower($0) ~ /^[[:space:]]*(host|match)[[:space:]]+/ && skip { skip=0 }
+            !skip
+        ' "$CONFIG_FILE" >> "$candidate"
+    fi
+    if ! ssh -G -F "$candidate" myserver >/dev/null; then
+        echo "ERROR: SSH client configuration rejected; existing config preserved." >&2
+        exit 1
+    fi
+    if [[ -f "$CONFIG_FILE" ]]; then
+        backup=$(mktemp "$config_dir/config.bak.XXXXXX")
+        cp -- "$CONFIG_FILE" "$backup"
+        chmod 0600 "$backup"
+    fi
+    chmod 0600 "$candidate"
+    mv -f -- "$candidate" "$CONFIG_FILE"
+    )
 
     echo "SSH client configuration updated."
 }
@@ -120,7 +143,7 @@ test_connection() {
 }
 
 # Main script execution
-if [[ "$(id -u)" -eq 0 && "${1:-}" != "--allow-root" ]]; then
+if [[ "$(id -u)" -eq 0 && "$ALLOW_ROOT" != true ]]; then
     echo "ERROR: Run ssh_client.sh as your normal user (without sudo), or pass --allow-root to configure /root/.ssh." >&2
     exit 1
 fi
@@ -137,6 +160,15 @@ if [ "$VAR_CONFIRM" != "y" ]; then
     exit 1
 fi
 
+# These values are inserted into SSH configuration, so reject whitespace/options.
+[[ "$SERVER_IP" =~ ^[A-Za-z0-9:][A-Za-z0-9.:%_-]*$ && "$SERVER_IP" != your_server_ip ]] || {
+    echo "ERROR: Set SERVER_IP to a hostname or IP address." >&2; exit 1;
+}
+[[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || { echo "ERROR: Invalid username." >&2; exit 1; }
+[[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT >= 1 && 10#$SSH_PORT <= 65535 )) || {
+    echo "ERROR: Invalid SSH port." >&2; exit 1;
+}
+SSH_PORT=$((10#$SSH_PORT))
 check_ssh_version
 generate_ssh_key
 copy_public_key

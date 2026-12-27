@@ -154,7 +154,7 @@ remount_all() {
 finish_resumed_install() {
     local boot_profile="${1:-}"
     local staged luks_device=""
-    local -a staged_files=(chroot.sh vps-chroot.sh bootloader.sh set-install-vars.sh ssh.sh nftables.sh)
+    local -a staged_files=(chroot.sh vps-chroot.sh bootloader.sh set-install-vars.sh ssh.sh nftables.sh ssh-crypto.sh)
 
     echo -e "${BBlue}Removing staged installer files from /mnt...${NC}"
     for staged in "${staged_files[@]}"; do

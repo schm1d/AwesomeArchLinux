@@ -256,7 +256,7 @@ To switch existing clients, edit `AllowedIPs` in their configs (the server side 
 
 ## Security Notes
 
-- **Pre-shared keys** are generated for every client, providing an additional layer of symmetric encryption on top of the Curve25519 key exchange. This offers defense-in-depth against potential future quantum computing attacks on elliptic curve cryptography.
+- **Pre-shared keys** are generated for every client, providing an additional layer of symmetric encryption on top of the Curve25519 key exchange. This is additional symmetric protection, not an ML-KEM handshake or post-quantum identity authentication. Transfer each configuration/PSK through an independently trusted secure channel: sending it over a classical-only connection does not provide independent protection for that transfer. See the [post-quantum guide](../post-quantum/README.md).
 - All key files and configs are set to mode `600` (owner read/write only) with `root:root` ownership.
 - `SaveConfig = false` prevents WireGuard from overwriting your carefully crafted config on shutdown.
 - Firewall and NAT rules are persistent and owned by the marked WireGuard block in `/etc/nftables.conf`.

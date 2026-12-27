@@ -101,6 +101,7 @@ SYSCTL_BUNDLE_FILES=(
 
 for installer_component in "$SCRIPT_DIR/chroot.sh" "$SCRIPT_DIR/bootloader.sh" \
     "$SCRIPT_DIR/../hardening/ssh/ssh.sh" "$SCRIPT_DIR/../hardening/lib/nftables.sh" \
+    "$SCRIPT_DIR/../hardening/lib/ssh-crypto.sh" \
     "$SCRIPT_DIR/install-aur-packages.sh" "$SCRIPT_DIR/../hardening/lib/aur-review.sh" \
     "$SCRIPT_DIR/../utils/aide-config.sh" "$SCRIPT_DIR/lib/chroot-security.sh" \
     "$SCRIPT_DIR/../utils/auditd-attack.rules" "$SCRIPT_DIR/../utils/board-health.sh" \
@@ -1331,6 +1332,7 @@ chmod 0755 "$SYSCTL_STAGING_DIR/sysctl.sh"
 
 install -m 0755 "$SCRIPT_DIR/../hardening/ssh/ssh.sh" /mnt/ssh.sh
 install -m 0644 "$SCRIPT_DIR/../hardening/lib/nftables.sh" /mnt/nftables.sh
+install -m 0644 "$SCRIPT_DIR/../hardening/lib/ssh-crypto.sh" /mnt/ssh-crypto.sh
 
 install -Dm0644 "$SCRIPT_DIR/lib/chroot-security.sh" /mnt/usr/local/lib/awesomearchlinux/chroot-security.sh
 install -Dm0644 "$SCRIPT_DIR/../utils/auditd-attack.rules" /mnt/usr/local/share/awesomearchlinux/auditd-attack.rules
@@ -1500,6 +1502,7 @@ shred -vzu /mnt/set-install-vars.sh 2>/dev/null || true
 rm -rf -- /mnt/sysctl-profile
 shred -vzu /mnt/ssh.sh 2>/dev/null || true
 shred -vzu /mnt/nftables.sh 2>/dev/null || true
+shred -vzu /mnt/ssh-crypto.sh 2>/dev/null || true
 
 # Clear pacman cache. "pacman -Scc --noconfirm" answers the default N to
 # "remove ALL files from cache?" and removes nothing, so answer explicitly.
