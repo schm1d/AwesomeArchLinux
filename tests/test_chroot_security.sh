@@ -163,6 +163,8 @@ test_vulnerability_check() {
     assert_eq "$rc" "1" "findings return exit code 1"
     assert_eq "$(cat "$report")" "$findings"
     assert_file_mode "$report" "600"
+    assert_contains "$(cat "$tmp/var/log/arch-audit.status")" 'findings '
+    assert_file_mode "$tmp/var/log/arch-audit.status" "600"
 
     # Fetch failure preserves previous completed report
     rc=0
@@ -174,6 +176,7 @@ test_vulnerability_check() {
     ' _ "$LIBRARY" "$tmp" >/dev/null 2>&1 || rc=$?
     assert_eq "$rc" "42" "preserves arch-audit exit status"
     assert_eq "$(cat "$report")" "$findings" "previous report preserved"
+    assert_contains "$(cat "$tmp/var/log/arch-audit.status")" 'error '
 
     # Clean scan clears report and exits 0
     MOCK_FINDINGS="" MOCK_STATUS=0 bash -c '
@@ -183,6 +186,18 @@ test_vulnerability_check() {
         run_vulnerability_check "$2"
     ' _ "$LIBRARY" "$tmp" >/dev/null
     assert_eq "$(cat "$report")" "" "clean report empty"
+    assert_contains "$(cat "$tmp/var/log/arch-audit.status")" 'clean '
+    # A later fetch failure invalidates an earlier clean scan too.
+    rc=0
+    bash -c '
+        set -euo pipefail
+        source "$1"
+        arch-audit() { return 42; }
+        run_vulnerability_check "$2"
+    ' _ "$LIBRARY" "$tmp" >/dev/null 2>&1 || rc=$?
+    assert_eq "$rc" 42
+    assert_eq "$(cat "$report")" "" "last completed report retained"
+    assert_contains "$(cat "$tmp/var/log/arch-audit.status")" 'error '
 }
 
 test_audit_rules_render_load_and_syscalls() {

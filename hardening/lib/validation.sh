@@ -48,3 +48,20 @@ aal_valid_fqdn() {
 
     [[ "$name" == *.* ]] && aal_valid_hostname "$name"
 }
+
+# Remote database allowlists must be explicit IPv4 networks, never /0.
+# Reject ambiguous leading zeroes and non-network addresses before nft sees them.
+aal_valid_ipv4_network() {
+    local value="$1" octet prefix address=0 mask
+    local -a octets
+    [[ "$value" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([1-9]|[12][0-9]|3[0-2])$ ]] || return 1
+    prefix="${value##*/}"
+    IFS=. read -r -a octets <<< "${value%/*}"
+    for octet in "${octets[@]}"; do
+        [[ "$octet" == 0 || "$octet" != 0* ]] || return 1
+        (( octet <= 255 )) || return 1
+        address=$(( (address << 8) | octet ))
+    done
+    mask=$(( (0xffffffff << (32 - prefix)) & 0xffffffff ))
+    (( (address & mask) == address ))
+}

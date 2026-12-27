@@ -14,7 +14,7 @@
 # Author:      Bruno Schmid @brulliant
 # LinkedIn:    https://www.linkedin.com/in/schmidbruno/
 #
-# Usage:       sudo ./nodejs.sh -a APP_PATH [-u APP_USER] [-p PORT]
+# Usage:       sudo ./nodejs.sh -a APP_PATH -d DOMAIN [-u APP_USER] [-p PORT]
 #                               [-n APP_NAME] [-h]
 #
 # Requirements:
@@ -40,6 +40,12 @@
 set -euo pipefail
 umask 022
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/validation.sh
+source "$SCRIPT_DIR/../lib/validation.sh"
+# shellcheck source=../lib/nftables.sh
+source "$SCRIPT_DIR/../lib/nftables.sh"
+
 # --- Colors ---
 readonly C_BLUE='\033[1;34m'
 readonly C_RED='\033[1;31m'
@@ -57,6 +63,9 @@ APP_PATH=""
 APP_USER="nodeapp"
 PORT=3000
 APP_NAME="nodeapp"
+DOMAIN=""
+TLS_CERT=""
+TLS_KEY=""
 LOGFILE="/var/log/nodejs-hardening-$(date +%Y%m%d-%H%M%S).log"
 
 # --- Usage ---
@@ -66,17 +75,20 @@ Usage: sudo $0 [options]
 
 Required:
   -a APP_PATH       Absolute path to the Node.js application directory
+  -d DOMAIN         Public DNS name covered by an existing TLS certificate
 
 Optional:
   -u APP_USER       System user to run the app (default: $APP_USER)
   -p PORT           Application port (default: $PORT)
   -n APP_NAME       Application/service name (default: $APP_NAME)
+  --ssl-cert PATH   Certificate chain (default: /etc/letsencrypt/live/DOMAIN/fullchain.pem)
+  --ssl-key PATH    Private key (default: /etc/letsencrypt/live/DOMAIN/privkey.pem)
   -h                Show this help
 
 Examples:
-  sudo $0 -a /opt/myapp
-  sudo $0 -a /opt/myapp -u webapp -p 8080 -n myapp
-  sudo $0 -a /srv/api -n api-server -p 443
+  sudo $0 -d app.example.com -a /opt/myapp
+  sudo $0 -d app.example.com -a /opt/myapp -u webapp -p 8080 -n myapp
+  sudo $0 -d api.example.com -a /srv/api -n api-server -p 3001
 EOF
     exit 0
 }
@@ -85,6 +97,9 @@ EOF
 need_arg() { [[ $# -ge 2 && -n "${2:-}" ]] || err "Option $1 requires a value"; }
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        -d)          need_arg "$@"; DOMAIN="$2"; shift 2 ;;
+        --ssl-cert)  need_arg "$@"; TLS_CERT="$2"; shift 2 ;;
+        --ssl-key)   need_arg "$@"; TLS_KEY="$2"; shift 2 ;;
         -a)          need_arg "$@"; APP_PATH="$2"; shift 2 ;;
         -u)          need_arg "$@"; APP_USER="$2"; shift 2 ;;
         -p)          need_arg "$@"; PORT="$2"; shift 2 ;;
@@ -98,12 +113,67 @@ done
 [[ $(id -u) -eq 0 ]] || err "Must be run as root"
 [[ -n "$APP_PATH" ]] || err "Application path is required (-a /path/to/app)"
 [[ -d "$APP_PATH" ]] || err "Application directory does not exist: $APP_PATH"
-[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || \
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || \
     err "Application port must be between 1 and 65535"
 [[ "$APP_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || \
     err "Invalid service user '$APP_USER'"
 [[ "$APP_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || \
     err "Invalid application name '$APP_NAME' (use letters, digits, hyphens, and underscores only)"
+
+PORT=$((10#$PORT))
+[[ "$PORT" != 80 && "$PORT" != 443 ]] || err "Application port must differ from nginx ports 80 and 443"
+aal_valid_fqdn "$DOMAIN" || err "A valid DNS domain is required (-d app.example.com)"
+DOMAIN="${DOMAIN,,}"
+if [[ -n "$TLS_CERT" || -n "$TLS_KEY" ]]; then
+    [[ -n "$TLS_CERT" && -n "$TLS_KEY" ]] || err "Supply both --ssl-cert and --ssl-key"
+else
+    TLS_CERT="/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+    TLS_KEY="/etc/letsencrypt/live/$DOMAIN/privkey.pem"
+fi
+
+validate_node_tls() {
+    local path cert_public key_public
+    for path in "$TLS_CERT" "$TLS_KEY"; do
+        # nginx/systemd/AppArmor must be able to read the certificates. Restrict
+        # config interpolation and reject paths hidden by ProtectHome/PrivateTmp.
+        [[ "$path" =~ ^/etc/(nginx|letsencrypt)/[a-zA-Z0-9_./-]+$ && "$path" != */../* && "$path" != */.. ]] || {
+            echo "TLS files must use plain paths below /etc/nginx/ or /etc/letsencrypt/" >&2
+            return 1
+        }
+        [[ -f "$path" && -r "$path" ]] || { echo "Missing TLS file: $path; provision certificates before running this script" >&2; return 1; }
+    done
+    command -v openssl >/dev/null || { echo "openssl is required to validate TLS certificates" >&2; return 1; }
+    [[ "$(stat -Lc '%u:%a' "$TLS_KEY")" == 0:600 ]] || { echo "TLS private key must be root-owned with mode 0600" >&2; return 1; }
+    openssl x509 -in "$TLS_CERT" -noout -checkend 86400 >/dev/null || { echo "Certificate expires within 24 hours" >&2; return 1; }
+    openssl x509 -in "$TLS_CERT" -noout -checkhost "$DOMAIN" >/dev/null || { echo "Certificate does not cover $DOMAIN" >&2; return 1; }
+    cert_public=$(openssl x509 -in "$TLS_CERT" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum) || return 1
+    key_public=$(openssl pkey -in "$TLS_KEY" -passin pass: -pubout -outform DER | sha256sum) || return 1
+    [[ "$cert_public" == "$key_public" ]] || { echo "TLS private key does not match certificate" >&2; return 1; }
+}
+validate_node_tls || err "TLS preflight failed; no application changes were made"
+command -v nft >/dev/null || err "nftables is required to protect the backend port"
+[[ -f "${AAL_NFT_CONFIG:-/etc/nftables.conf}" ]] || err "The installer's persistent nftables ruleset is required"
+grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset([[:space:]]|$)' "${AAL_NFT_CONFIG:-/etc/nftables.conf}" || err "nftables.conf must own the complete ruleset (flush ruleset)"
+nft list chain inet filter input >/dev/null || err "The inet filter input chain is required"
+nft -c -f "${AAL_NFT_CONFIG:-/etc/nftables.conf}" || err "Invalid persistent nftables ruleset"
+
+protect_node_backend() {
+    local block_id comment handle transaction
+    # Hex encoding preserves case and avoids collisions between application names.
+    block_id="nodejs-$(printf '%s' "$APP_NAME" | od -An -tx1 | tr -d ' \n')-backend"
+    comment="awesome-$block_id"
+    aal_nft_persist_block "$block_id" <<EOF || return
+insert rule inet filter input iifname != "lo" tcp dport $PORT drop comment "$comment"
+EOF
+    transaction=$(
+        while IFS= read -r handle; do
+            [[ "$handle" =~ ^[0-9]+$ ]] || continue
+            printf 'delete rule inet filter input handle %s\n' "$handle"
+        done < <(_aal_nft_rule_handles inet filter input "$comment")
+        printf 'insert rule inet filter input iifname != "lo" tcp dport %s drop comment "%s"\n' "$PORT" "$comment"
+    )
+    nft -f - <<< "$transaction"
+}
 
 # This path is passed to recursive ownership changes. Resolve symlinks and
 # constrain it to application-content hierarchies so '-a /' and similar input
@@ -435,13 +505,19 @@ msg "Systemd service created: /etc/systemd/system/$APP_NAME.service"
 
 msg "Configuring nginx reverse proxy..."
 
+# Prevent access around HTTPS even if application code binds to 0.0.0.0/::.
+# Install this before reloading nginx or starting/restarting the application.
+protect_node_backend
+
 # Install nginx if not present
 pacman -S --noconfirm --needed nginx-mainline || pacman -S --noconfirm --needed nginx
 
 install -d -m 0755 /etc/nginx/sites-enabled /etc/nginx/conf.d
 
+NGINX_MAIN_BACKUP=""
 if [[ -f /etc/nginx/nginx.conf ]] && ! grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/sites-enabled/' /etc/nginx/nginx.conf; then
-    cp /etc/nginx/nginx.conf "/etc/nginx/nginx.conf.bak.$(date +%Y%m%d-%H%M%S)"
+    NGINX_MAIN_BACKUP="/etc/nginx/nginx.conf.bak.$(date +%Y%m%d-%H%M%S)"
+    cp -p /etc/nginx/nginx.conf "$NGINX_MAIN_BACKUP"
     NGINX_TMP=$(mktemp /etc/nginx/.nginx.conf.XXXXXX)
     awk '
         !inserted && /^[[:space:]]*http[[:space:]]*\{/ { in_http = 1 }
@@ -473,6 +549,9 @@ if [[ -f "$NGINX_SITE" ]]; then
 fi
 
 restore_nginx_site() {
+    if [[ -n "$NGINX_MAIN_BACKUP" ]]; then
+        cp -p -- "$NGINX_MAIN_BACKUP" /etc/nginx/nginx.conf
+    fi
     if [[ -n "$NGINX_SITE_BACKUP" ]]; then
         cp -p -- "$NGINX_SITE_BACKUP" "$NGINX_SITE"
         warn "Restored the previous nginx server block"
@@ -482,166 +561,130 @@ restore_nginx_site() {
     fi
 }
 
-# "server_name _" matches no real host name, so this proxy is only reached when
-# it is the default server for port 80. Claim that role explicitly unless some
-# other configuration already has it (nginx rejects two default servers).
-LISTEN_DEFAULT=" default_server"
-OTHER_DEFAULT_SERVER=$(awk -v self="$NGINX_SITE" '
-    FILENAME == self { next }
-    {
-        line = $0
-        sub(/#.*/, "", line)
-        if (line ~ /^[[:space:]]*listen[[:space:]].*[[:space:]]default_server([[:space:];]|$)/) {
-            port = line
-            sub(/^[[:space:]]*listen[[:space:]]+/, "", port)
-            sub(/[[:space:];].*/, "", port)
-            if (port ~ /^unix:/) {
-                next
-            }
-            sub(/^.*:/, "", port)
-            if (port !~ /^[0-9]+$/) {
-                port = "80"
-            }
-            if (port == "80") {
-                print FILENAME
-                exit
-            }
+render_node_nginx_site() {
+    local CSP_VAR="csp_${APP_NAME//-/_}"
+    cat <<EOF
+    # =============================================================================
+    # nginx reverse proxy for $APP_NAME (Node.js)
+    # Generated by AwesomeArchLinux/hardening/nodejs/nodejs.sh
+# ACME-Webroot: /var/www/letsencrypt
+    # =============================================================================
+
+    # --- Rate limiting zone ---
+    # 10 requests/second per IP, burst of 20, 10MB shared memory zone
+    limit_req_zone \$binary_remote_addr zone=${APP_NAME}_ratelimit:10m rate=10r/s;
+
+    # --- Content-Security-Policy fallback ---
+    # Sent only when the application does not set its own policy. Two CSP headers
+    # are intersected by browsers, so adding this one unconditionally would override
+    # any policy the app (e.g. helmet) sends. The fallback suits a JSON API; an app
+    # that serves HTML must send its own Content-Security-Policy.
+    map \$upstream_http_content_security_policy \$$CSP_VAR {
+        ""      "default-src 'none'; frame-ancestors 'none'";
+        default "";
+    }
+
+    # --- Upstream ---
+    upstream ${APP_NAME}_backend {
+        server 127.0.0.1:$PORT;
+        keepalive 64;
+    }
+
+    # HTTP exposes only ACME challenges and a canonical HTTPS redirect.
+    server {
+        listen 80;
+        listen [::]:80;
+        server_name $DOMAIN;
+        location ^~ /.well-known/acme-challenge/ {
+            root /var/www/letsencrypt;
+            default_type text/plain;
+            try_files \$uri =404;
+        }
+        location / { return 308 https://$DOMAIN\$request_uri; }
+    }
+
+    server {
+        listen 443 ssl;
+        listen [::]:443 ssl;
+        http2 on;
+        server_name $DOMAIN;
+        ssl_certificate $TLS_CERT;
+        ssl_certificate_key $TLS_KEY;
+        # Prefer the maintained library's hybrid PQ groups; inherit a stricter
+        # http-level ssl-hardening.conf policy when one is already installed.
+        $NODE_TLS_POLICY
+        ssl_early_data off;
+        ssl_session_tickets off;
+        server_tokens off;
+
+        # --- Security headers ---
+        add_header Strict-Transport-Security "max-age=63072000" always;
+        add_header Content-Security-Policy \$$CSP_VAR always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+
+        # --- Hide upstream technology ---
+        proxy_hide_header X-Powered-By;
+
+        # --- Proxy to Node.js ---
+        location / {
+            limit_req zone=${APP_NAME}_ratelimit burst=20 nodelay;
+
+            proxy_pass http://${APP_NAME}_backend;
+
+            proxy_set_header Host \$host;
+            proxy_set_header X-Real-IP \$remote_addr;
+            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto \$scheme;
+
+            # WebSocket support
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade \$http_upgrade;
+            proxy_set_header Connection "upgrade";
+
+            # Timeouts
+            proxy_read_timeout 90s;
+            proxy_connect_timeout 30s;
+            proxy_send_timeout 30s;
+
+            # Buffering
+            proxy_buffering on;
+            proxy_buffer_size 4k;
+            proxy_buffers 8 8k;
+            proxy_busy_buffers_size 16k;
+        }
+
+        # Block dotfiles
+        location ~ /\\.(?!well-known) {
+            deny all;
+            return 404;
         }
     }
-' /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*.conf 2>/dev/null || true)
-if [[ -n "$OTHER_DEFAULT_SERVER" ]]; then
-    LISTEN_DEFAULT=""
-    warn "$OTHER_DEFAULT_SERVER already declares the default server for port 80."
-    warn "Set a real server_name in $NGINX_SITE to reach $APP_NAME through nginx."
-fi
-
-# Variable names may not contain hyphens
-CSP_VAR="csp_${APP_NAME//-/_}"
-
-cat > "$NGINX_SITE" <<EOF
-# =============================================================================
-# nginx reverse proxy for $APP_NAME (Node.js)
-# Generated by AwesomeArchLinux/hardening/nodejs/nodejs.sh
-# =============================================================================
-
-# --- Rate limiting zone ---
-# 10 requests/second per IP, burst of 20, 10MB shared memory zone
-limit_req_zone \$binary_remote_addr zone=${APP_NAME}_ratelimit:10m rate=10r/s;
-
-# --- Content-Security-Policy fallback ---
-# Sent only when the application does not set its own policy. Two CSP headers
-# are intersected by browsers, so adding this one unconditionally would override
-# any policy the app (e.g. helmet) sends. The fallback suits a JSON API; an app
-# that serves HTML must send its own Content-Security-Policy.
-map \$upstream_http_content_security_policy \$$CSP_VAR {
-    ""      "default-src 'none'; frame-ancestors 'none'";
-    default "";
-}
-
-# --- Upstream ---
-upstream ${APP_NAME}_backend {
-    server 127.0.0.1:$PORT;
-    keepalive 64;
-}
-
-# --- HTTP Reverse Proxy (valid out-of-the-box; convert to 301 redirect once TLS certs exist) ---
-server {
-    listen 80$LISTEN_DEFAULT;
-    listen [::]:80$LISTEN_DEFAULT;
-    server_name _;
-
-    # --- Security headers ---
-    # No Strict-Transport-Security here: browsers ignore it over plain HTTP. It
-    # belongs to the HTTPS server block below.
-    add_header Content-Security-Policy \$$CSP_VAR always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "DENY" always;
-    add_header Referrer-Policy "no-referrer" always;
-
-    # --- Hide upstream technology ---
-    proxy_hide_header X-Powered-By;
-
-    # --- Proxy to Node.js ---
-    location / {
-        limit_req zone=${APP_NAME}_ratelimit burst=20 nodelay;
-
-        proxy_pass http://${APP_NAME}_backend;
-
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-
-        # WebSocket support
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-
-        # Timeouts
-        proxy_read_timeout 90s;
-        proxy_connect_timeout 30s;
-        proxy_send_timeout 30s;
-
-        # Buffering
-        proxy_buffering on;
-        proxy_buffer_size 4k;
-        proxy_buffers 8 8k;
-        proxy_busy_buffers_size 16k;
-    }
-
-    # Block dotfiles
-    location ~ /\\.(?!well-known) {
-        deny all;
-        return 404;
-    }
-}
-
-# --- HTTPS Reverse Proxy Template (uncomment after provisioning TLS certificates) ---
-# server {
-#     listen 443 ssl;
-#     listen [::]:443 ssl;
-#     http2 on;
-#     server_name YOUR_DOMAIN;
-#
-#     ssl_certificate     /etc/letsencrypt/live/YOUR_DOMAIN/fullchain.pem;
-#     ssl_certificate_key /etc/letsencrypt/live/YOUR_DOMAIN/privkey.pem;
-#
-#     add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
-#     add_header Content-Security-Policy \$$CSP_VAR always;
-#     add_header X-Content-Type-Options "nosniff" always;
-#     add_header X-Frame-Options "DENY" always;
-#     add_header Referrer-Policy "no-referrer" always;
-#
-#     proxy_hide_header X-Powered-By;
-#
-#     location / {
-#         limit_req zone=${APP_NAME}_ratelimit burst=20 nodelay;
-#         proxy_pass http://${APP_NAME}_backend;
-#         proxy_set_header Host \$host;
-#         proxy_set_header X-Real-IP \$remote_addr;
-#         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-#         proxy_set_header X-Forwarded-Proto \$scheme;
-#         proxy_http_version 1.1;
-#         proxy_set_header Upgrade \$http_upgrade;
-#         proxy_set_header Connection "upgrade";
-#     }
-#
-#     location ~ /\\.(?!well-known) {
-#         deny all;
-#         return 404;
-#     }
-# }
 EOF
+}
+
+# Existing nginx hardening config is loaded in http{} and also carries certs
+# for its default site: inherit its TLS policy, but use this app's certificate.
+NODE_TLS_POLICY="    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ecdh_curve auto;
+    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;"
+if [[ -f /etc/nginx/conf.d/ssl-hardening.conf ]] &&
+   grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/conf.d/\*.conf;' /etc/nginx/nginx.conf; then
+    NODE_TLS_POLICY="    # TLS protocols, ciphers and groups inherited from ssl-hardening.conf."
+fi
+install -d -m 0755 /var/www/letsencrypt/.well-known/acme-challenge
+render_node_nginx_site > "$NGINX_SITE"
 chmod 0644 "$NGINX_SITE"
 
 msg "nginx config created: $NGINX_SITE"
 
 # Never leave a server block enabled that nginx rejects: it would also break the
 # next reload of every other site. Start nginx when it is not running yet (the
-# proxy is useless otherwise). A proxy problem is reported but does not stop the
-# hardening of the application service itself.
+# proxy is useless otherwise). A failed HTTPS setup aborts the installer.
 NGINX_PROXY_OK=false
-if nginx -t 2>&1; then
+NGINX_TEST_OUTPUT=""
+if NGINX_TEST_OUTPUT=$(nginx -t 2>&1) && [[ "$NGINX_TEST_OUTPUT" != *"conflicting server name"* ]]; then
     msg "nginx configuration test passed"
     if systemctl is-active --quiet nginx; then
         systemctl reload nginx && NGINX_PROXY_OK=true
@@ -656,11 +699,12 @@ if nginx -t 2>&1; then
             systemctl reload nginx 2>/dev/null || \
                 warn "Could not reload nginx after restoring its previous configuration"
         fi
-        warn "nginx start/reload failed; the server block was rolled back"
+        err "nginx start/reload failed; the configuration was rolled back"
     fi
 else
     restore_nginx_site
-    warn "nginx configuration test failed; the server block was rolled back so no invalid configuration stays enabled"
+    printf '%s\n' "$NGINX_TEST_OUTPUT" >&2
+    err "nginx validation failed (including duplicate domain names); the configuration was rolled back"
 fi
 
 # =============================================================================
@@ -965,13 +1009,6 @@ echo -e "${C_BLUE}Service Status:${C_NC}"
 systemctl status "$APP_NAME.service" --no-pager --lines=3 2>/dev/null || echo "  (not running)"
 echo
 
-if [[ "$NGINX_PROXY_OK" == false ]]; then
-    echo -e "${C_YELLOW}nginx reverse proxy:${C_NC}"
-    echo "  NOT active: nginx rejected the configuration or could not be (re)started, and"
-    echo "  the server block was rolled back. Fix the nginx error shown above and re-run."
-    echo
-fi
-
 echo -e "${C_BLUE}Generated Files:${C_NC}"
 echo "  systemd service:   /etc/systemd/system/$APP_NAME.service"
 echo "  Environment file:  $ENV_FILE"
@@ -1006,7 +1043,7 @@ echo -e "${C_BLUE}Security Checklist:${C_NC}"
 echo "  - ReadOnlyPaths on application source"
 echo "  - ReadWritePaths limited to data/logs only"
 echo "  - nginx rate limiting (10 req/s per IP)"
-echo "  - Security headers (CSP fallback, X-Frame-Options, etc.; HSTS in the HTTPS template)"
+echo "  - Security headers (CSP fallback, X-Frame-Options, etc.; HSTS on HTTPS)"
 echo "  - X-Powered-By header stripped"
 echo "  - WebSocket upgrade support enabled"
 echo "  - AppArmor confinement profile"
@@ -1016,17 +1053,8 @@ echo "  - .env files chmod 600"
 echo
 
 echo -e "${C_YELLOW}IMPORTANT next steps:${C_NC}"
-if [[ -n "$LISTEN_DEFAULT" ]]; then
-    echo "  1. The nginx proxy is the default server on port 80: it answers every host name"
-    echo "     that no other vhost declares. To serve a specific domain (and HTTPS), set"
-    echo "     server_name and uncomment the HTTPS template in:"
-else
-    echo "  1. Another vhost is already the default server on port 80, so the proxy is not"
-    echo "     reachable until you set a real server_name (and, for HTTPS, uncomment the"
-    echo "     template) in:"
-fi
-echo "     $NGINX_SITE"
-echo "     (Certificates: run the nginx hardening script with certbot)"
+echo "  1. HTTPS endpoint: https://$DOMAIN (HTTP redirects to HTTPS)"
+echo "     Keep certificate renewal configured with a successful nginx reload hook."
 echo "  2. Add application secrets to $ENV_FILE"
 echo "     (database URLs, API keys, JWT secrets, etc.)"
 echo "  3. Install production dependencies in $APP_PATH:"
@@ -1036,7 +1064,7 @@ echo "     systemctl status $APP_NAME"
 echo "     journalctl -u $APP_NAME -f"
 echo "  5. Check npm audit timer:"
 echo "     systemctl list-timers $APP_NAME-audit.timer"
-echo "  6. Test nginx config after SSL setup:"
+echo "  6. Test nginx config after certificate/configuration changes:"
 echo "     nginx -t && systemctl reload nginx"
 echo "  7. Review AppArmor profile if the app uses additional filesystem paths."
 echo "  8. Use 'helmet' middleware in your Express app for defense-in-depth headers."

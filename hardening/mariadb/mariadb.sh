@@ -38,6 +38,12 @@
 set -euo pipefail
 umask 022
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/nftables.sh
+source "$SCRIPT_DIR/../lib/nftables.sh"
+# shellcheck source=../lib/validation.sh
+source "$SCRIPT_DIR/../lib/validation.sh"
+
 # --- Colors ---
 readonly C_BLUE='\033[1;34m'
 readonly C_RED='\033[1;31m'
@@ -55,6 +61,7 @@ PORT=3306
 ENABLE_SSL=false
 ROTATE_SSL=false
 LOCAL_ONLY=true
+REMOTE_CIDR=""
 ROTATE_ROOT_PASS=false
 HARDENING_CONF="/etc/my.cnf.d/hardening.cnf"
 ROOT_PASS_FILE="/root/.mariadb-root-pass"
@@ -70,14 +77,15 @@ Options:
   --ssl                   Enable TLS (preserves existing certs; generates self-signed if absent)
   --rotate-ssl            Enable TLS and regenerate self-signed certificates even if present
   --local-only            Bind to 127.0.0.1 only (default: enabled)
-  --no-local              Bind to 0.0.0.0 (accept remote connections)
+  --no-local              Bind to 0.0.0.0 (requires --ssl and --allow-cidr)
+  --allow-cidr CIDR       Allow only this IPv4 client network (remote mode only)
   --rotate-root-password  Generate a new MariaDB root password even if $ROOT_PASS_FILE exists
   -h, --help              Show this help
 
 Examples:
   sudo $0                           # Defaults: port 3306, local-only
   sudo $0 -p 3307 --ssl             # Custom port with TLS
-  sudo $0 --ssl --no-local          # TLS + accept remote connections
+  sudo $0 --ssl --no-local --allow-cidr 192.0.2.0/24
 
 Re-runs: stop mariadb.service first. The script refuses to run beside a live
 server because it starts a temporary instance on the same data directory; it
@@ -98,6 +106,9 @@ while [[ $# -gt 0 ]]; do
         --rotate-ssl)           ENABLE_SSL=true; ROTATE_SSL=true; shift ;;
         --local-only)           LOCAL_ONLY=true; shift ;;
         --no-local)             LOCAL_ONLY=false; shift ;;
+        --allow-cidr)
+            [[ $# -ge 2 && -n "${2:-}" ]] || err "--allow-cidr requires an IPv4 network"
+            REMOTE_CIDR="$2"; shift 2 ;;
         --rotate-root-password) ROTATE_ROOT_PASS=true; shift ;;
         -h|--help)              usage ;;
         *)                      err "Unknown option: $1" ;;
@@ -107,9 +118,65 @@ done
 # --- Validate ---
 [[ $(id -u) -eq 0 ]] || err "Must be run as root"
 
-if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+if ! [[ "$PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
     err "Invalid port: $PORT (must be 1-65535)"
 fi
+PORT=$((10#$PORT))
+
+# Refuse unsafe remote mode before installing packages or touching data.
+if [[ "$LOCAL_ONLY" == false ]]; then
+    [[ "$ENABLE_SSL" == true ]] || err "--no-local requires --ssl"
+    aal_valid_ipv4_network "$REMOTE_CIDR" || err "--no-local requires --allow-cidr with an explicit IPv4 network (/1 through /32, no host bits)"
+    command -v nft >/dev/null || err "Remote mode requires nftables"
+    [[ -f "${AAL_NFT_CONFIG:-/etc/nftables.conf}" ]] || err "Remote mode requires the installer's persistent nftables ruleset"
+    grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset([[:space:]]|$)' "${AAL_NFT_CONFIG:-/etc/nftables.conf}" || err "nftables.conf must own the complete ruleset (flush ruleset)"
+    nft list chain inet filter input >/dev/null || err "Remote mode requires the inet filter input chain"
+    nft -c -f "${AAL_NFT_CONFIG:-/etc/nftables.conf}" || err "Invalid persistent nftables ruleset"
+elif [[ -n "$REMOTE_CIDR" ]]; then
+    err "--allow-cidr requires --no-local"
+fi
+
+configure_mariadb_firewall() {
+    local transaction handle comment
+    if [[ "$LOCAL_ONLY" == true ]]; then
+        if [[ -f "${AAL_NFT_CONFIG:-/etc/nftables.conf}" ]] && command -v nft >/dev/null; then
+            local block
+            for block in mariadb-remote-access mariadb-remote-guard; do
+                if grep -qFx "# BEGIN AwesomeArchLinux: $block" "${AAL_NFT_CONFIG:-/etc/nftables.conf}"; then
+                    aal_nft_persist_block "$block" </dev/null || return
+                fi
+            done
+            for comment in awesome-mariadb-remote awesome-mariadb-guard-v4 awesome-mariadb-guard-v6; do
+                aal_nft_remove_live_rules inet filter input "$comment" || return
+            done
+        fi
+        return
+    fi
+
+    # Persist drops first, so even an interrupted setup cannot persist a broad
+    # opening. Guards precede existing broad accepts/established-state rules.
+    aal_nft_persist_block mariadb-remote-guard <<EOF || return
+insert rule inet filter input iifname != "lo" ip saddr != $REMOTE_CIDR tcp dport $PORT drop comment "awesome-mariadb-guard-v4"
+insert rule inet filter input iifname != "lo" meta nfproto ipv6 tcp dport $PORT drop comment "awesome-mariadb-guard-v6"
+EOF
+    aal_nft_persist_block mariadb-remote-access <<EOF || return
+insert rule inet filter input ip saddr $REMOTE_CIDR tcp dport $PORT ct state new accept comment "awesome-mariadb-remote"
+EOF
+    transaction=$(
+        for comment in awesome-mariadb-remote awesome-mariadb-guard-v4 awesome-mariadb-guard-v6; do
+            while IFS= read -r handle; do
+                [[ "$handle" =~ ^[0-9]+$ ]] || continue
+                printf 'delete rule inet filter input handle %s\n' "$handle"
+            done < <(_aal_nft_rule_handles inet filter input "$comment")
+        done
+        printf 'insert rule inet filter input ip saddr %s tcp dport %s ct state new accept comment "awesome-mariadb-remote"\n' "$REMOTE_CIDR" "$PORT"
+        printf 'insert rule inet filter input iifname != "lo" ip saddr != %s tcp dport %s drop comment "awesome-mariadb-guard-v4"\n' "$REMOTE_CIDR" "$PORT"
+        printf 'insert rule inet filter input iifname != "lo" meta nfproto ipv6 tcp dport %s drop comment "awesome-mariadb-guard-v6"\n' "$PORT"
+    )
+    # One atomic transaction replaces only our live rules, including old ports.
+    nft -f - <<< "$transaction" || return
+    aal_nft_raise_guard_rules
+}
 
 # Redirect output to logfile as well
 install -o root -g root -m 0600 /dev/null "$LOGFILE"
@@ -646,6 +713,8 @@ msg "Logrotate configured"
 # =============================================================================
 
 msg "Enabling and starting MariaDB..."
+
+configure_mariadb_firewall
 
 systemctl enable mariadb
 systemctl restart mariadb

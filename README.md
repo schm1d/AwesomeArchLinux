@@ -531,7 +531,7 @@ units; hardware daemons also require representative hot-plug coverage.
 - **auditd** &mdash; MITRE ATT&CK-mapped audit rules (~500 rules covering initial access, execution, persistence, privilege escalation, defense evasion, credential access, discovery, lateral movement, collection, exfiltration, and C2).
 - **fail2ban** &mdash; Jails covering SSH, nginx, and recidive (repeat offenders), plus `postfix-sasl` and `dovecot` when those packages are installed. `fail2ban.sh -i ADDRESS` (repeatable) adds addresses that are never banned.
 - **CrowdSec** &mdash; Behavior-based IDS with community threat intelligence and the nftables bouncer. The nginx bouncer is installed and registered; the script prints the steps for putting its API key into the bouncer configuration.
-- **arch-audit** &mdash; Daily vulnerability scanning for installed packages via systemd timer.
+- **arch-audit** &mdash; Daily vulnerability scanning for installed packages via systemd timer. The compliance check requires a successful clean scan within 48 hours, not just an active timer.
 - **lynis** &mdash; Security auditing framework for compliance checking.
 - **arpwatch** &mdash; ARP spoofing detection and monitoring.
 
@@ -559,7 +559,7 @@ units; hardware daemons also require representative hot-plug coverage.
 #### Hardening Compliance Checker
 
 - **audit-check.sh** &mdash; Validates that all AwesomeArchLinux hardening has been correctly applied.
-- **Profile-aware checks** across 10 categories: kernel hardening (sysctl), filesystem security, authentication, SSH, post-quantum SSH policy, network, services, boot security, disabled modules, and optional workstation modules (WARN if missing).
+- **Profile-aware checks** across 11 categories: kernel hardening (sysctl), filesystem security, authentication, SSH, post-quantum SSH policy, network, services, package vulnerability scanning, boot security, disabled modules, and optional workstation modules (WARN if missing).
 - **Output modes** &mdash; Color-coded terminal output (`[PASS]`/`[FAIL]`/`[WARN]`), `--verbose` for actual values, `--json` for machine-readable output.
 - **Scoring** &mdash; Final pass/fail score with percentage.
 
@@ -629,7 +629,7 @@ recovery-aware migration.
 | Script | Description |
 |--------|-------------|
 | `utils/aide-config.sh` | AIDE file integrity monitoring with custom rules and daily systemd timer |
-| `utils/audit-check.sh` | Profile-aware hardening compliance checker (dynamic service validation, 10 categories, JSON output) |
+| `utils/audit-check.sh` | Profile-aware hardening compliance checker (dynamic service validation, 11 categories, JSON output) |
 | `utils/backup.sh` | Encrypted borg backups with configurable retention and systemd timer |
 | `utils/docker.sh` | Docker/Podman hardening (rootless Podman default, hardened Docker option) |
 | `utils/monitoring.sh` | Prometheus node_exporter + optional Prometheus server + Grafana |
@@ -795,7 +795,7 @@ sudo ./hardening/fail2ban/fail2ban.sh          # Extended fail2ban jails
 # --- Web ---
 sudo ./hardening/nginx/nginx.sh -d example.com -e admin@example.com   # nginx + Let's Encrypt
 sudo ./hardening/react/react.sh -a /var/www/myapp -d app.example.com  # React SPA hardening
-sudo ./hardening/nodejs/nodejs.sh -a /opt/api -n api-server           # Node.js hardening
+sudo ./hardening/nodejs/nodejs.sh -a /opt/api -n api-server -d api.example.com           # Node.js hardening
 sudo ./hardening/php/php.sh -a /var/www/myapp                         # PHP production hardening
 sudo ./hardening/wordpress/wordpress.sh -w /var/www/wordpress -d wp.example.com  # WordPress hardening
 

@@ -5,16 +5,25 @@ Installs and hardens a [Node.js](https://nodejs.org/) application for production
 ## Quick Start
 
 ```bash
-sudo ./nodejs.sh -a /opt/myapp
+sudo ./nodejs.sh -d app.example.com -a /opt/myapp
 ```
+
+Provision a trusted certificate for the domain **before** running the script. By default it reads `/etc/letsencrypt/live/DOMAIN/fullchain.pem` and `privkey.pem`. Custom paths below `/etc/nginx/` or `/etc/letsencrypt/` require both `--ssl-cert` and `--ssl-key`. The private key must be root-owned with mode `0600`; the certificate must cover the domain, match the key and remain valid for at least 24 hours. The installer checks these properties, but does not establish CA trust for a custom certificate.
+
+For a new host with port 80 free, one bootstrap option is `sudo certbot certonly --standalone -d app.example.com`. On an existing nginx host, use your ACME client's webroot or DNS challenge workflow. Follow the [Certbot renewal documentation](https://eff-certbot.readthedocs.io/en/stable/using.html#renewing-certificates) to configure unattended renewal with the appropriate authenticator and a deploy hook that runs `nginx -t && systemctl reload nginx`. After setup this vhost serves HTTP-01 challenges from `/var/www/letsencrypt`; standalone renewal cannot bind port 80 while nginx is running, so switch to webroot/DNS renewal before relying on the timer. Existing vhosts declaring the same domain must be migrated explicitly; this installer rejects duplicate names and does not replace another site's configuration.
+
+The installer's nftables ruleset (`flush ruleset` and `inet filter input`) is required. A persistent guard blocks all non-loopback connections to the backend port over IPv4 and IPv6, even if application code listens on all interfaces. Keep the app listening on `127.0.0.1` as defense in depth. Allow public ports 80/443 in the host and upstream firewalls as appropriate.
 
 ### Options
 
 | Flag | Description | Default |
 |------|-------------|---------|
 | `-a APP_PATH` | Absolute path to the Node.js application, below `/opt/`, `/srv/` or `/var/www/` (letters, digits, `.`, `_`, `-`, `/` only) | *required* |
+| `-d DOMAIN` | DNS name covered by a provisioned certificate | *required* |
+| `--ssl-cert PATH` | Certificate chain under `/etc/nginx/` or `/etc/letsencrypt/` | Let's Encrypt domain path |
+| `--ssl-key PATH` | Matching root-owned private key, mode `0600` | Let's Encrypt domain path |
 | `-u APP_USER` | System user to run the app | `nodeapp` |
-| `-p PORT` | Application port | `3000` |
+| `-p PORT` | Backend port (cannot be nginx ports 80 or 443) | `3000` |
 | `-n APP_NAME` | Application/service name (`[A-Za-z0-9][A-Za-z0-9_-]*`) | `nodeapp` |
 | `-h` | Show help | |
 
@@ -24,13 +33,13 @@ sudo ./nodejs.sh -a /opt/myapp
 
 ```bash
 # Basic — defaults for everything
-sudo ./nodejs.sh -a /opt/myapp
+sudo ./nodejs.sh -d app.example.com -a /opt/myapp
 
 # Custom user, port, and service name
-sudo ./nodejs.sh -a /opt/myapp -u webapp -p 8080 -n myapp
+sudo ./nodejs.sh -d app.example.com -a /opt/myapp -u webapp -p 8080 -n myapp
 
-# Privileged port (grants CAP_NET_BIND_SERVICE)
-sudo ./nodejs.sh -a /srv/api -n api-server -p 443
+# Separate API on an unprivileged backend port
+sudo ./nodejs.sh -d api.example.com -a /srv/api -n api-server -p 3001
 ```
 
 ## What It Does
@@ -80,14 +89,17 @@ Creates a system account (`nodeapp` by default) with `/usr/bin/nologin` shell an
 - Rate limiting: 10 requests/second per IP with burst of 20
 - `X-Powered-By` header stripped via `proxy_hide_header`
 - Proxy buffering with reasonable sizes
-- The server block uses `server_name _` and is declared `default_server` on port 80, so it answers every host name that no other vhost declares (`_` on its own matches nothing). If another configuration already is the default server, the script says so and the proxy stays unreachable until you set a real `server_name` in `/etc/nginx/sites-enabled/<APP_NAME>.conf`
-- nginx is enabled and started (or reloaded) once `nginx -t` passes. If the test or the reload fails, the new server block is rolled back (the previous one is restored from its `.bak.<timestamp>` copy) so a broken vhost never blocks the other sites; the rest of the hardening still completes and the summary reports that the proxy is not active
+- Named HTTPS vhost on port 443 with a real certificate, TLS 1.2/1.3, early data and session tickets disabled; maintained OpenSSL defaults select supported hybrid post-quantum groups
+- When the main config includes the project's `ssl-hardening.conf`, the vhost inherits its TLS policy (including PQ-only mode) while overriding the certificate for this domain
+- Port 80 serves only ACME challenges and a canonical HTTPS redirect; it never proxies application traffic
+- A persistent nftables guard prevents direct remote access to the backend
+- nginx starts/reloads only after validation. Invalid configuration, conflicting domain names, or start/reload failure restores the previous site and any modified main config, then aborts setup. Other application setup steps already performed are not rolled back
 
 ### 5. Security Response Headers
 
 | Header | Value | Purpose |
 |--------|-------|---------|
-| `Strict-Transport-Security` | `max-age=63072000; includeSubDomains; preload` | Force HTTPS for 2 years. Only in the HTTPS server block template: browsers ignore HSTS sent over plain HTTP |
+| `Strict-Transport-Security` | `max-age=63072000` | Force HTTPS for this hostname for 2 years; sent only over HTTPS |
 | `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | Strict API-oriented fallback, sent only when the application sets no CSP of its own (two CSP headers are intersected, so an unconditional one would override the policy of an app that serves HTML) |
 | `X-Content-Type-Options` | `nosniff` | Prevent MIME-type sniffing |
 | `X-Frame-Options` | `DENY` | Prevent clickjacking |

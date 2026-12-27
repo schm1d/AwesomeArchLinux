@@ -210,17 +210,28 @@ EOF
 run_vulnerability_check() (
     set -euo pipefail
     umask 077
-    local root="${1:-}" report work rc
+    local root="${1:-}" report work rc status_work="" scan_lock
     while [[ "$root" == */ ]]; do root="${root%/}"; done
     report="$root/var/log/arch-audit.log"
+    # Serialize manual and scheduled runs so an older result cannot overwrite
+    # a newer attempt. A killed run leaves 'running', never an old clean state.
+    exec {scan_lock}>"$root/var/log/.arch-audit.lock"
+    flock -n "$scan_lock" || { echo "A vulnerability scan is already running." >&2; return 1; }
     work=$(mktemp "$root/var/log/.arch-audit.XXXXXX")
-    trap 'rm -f -- "$work"' EXIT
+    trap 'rm -f -- "$work" "${status_work:-}"' EXIT
+    publish_scan_status() {
+        status_work=$(mktemp "$root/var/log/.arch-audit.status.XXXXXX")
+        printf '%s %s\n' "$1" "$(date +%s)" > "$status_work"
+        mv -f -- "$status_work" "$root/var/log/arch-audit.status"
+    }
+    publish_scan_status running
     # arch-audit can exit successfully with findings. An explicit format gives
     # one nonempty line per vulnerable package, including unfixed advisories.
     if arch-audit --color never --format '%n | severity: %s | CVEs: %c | fixed: %v' > "$work"; then
         rc=0
     else
         rc=$?
+        publish_scan_status error
         echo "Vulnerability scan failed (exit $rc); previous report retained at $report. See journalctl -u arch-audit.service." >&2
         return "$rc"
     fi
@@ -231,8 +242,10 @@ run_vulnerability_check() (
     # Only publish complete scans; a failed fetch must not erase old findings.
     mv -f -- "$work" "$report"
     if (( rc != 0 )); then
+        publish_scan_status findings
         echo "Vulnerable packages found. Review $report, apply available updates with pacman -Syu, and rerun arch-audit; unfixed advisories need manual review." >&2
     else
+        publish_scan_status clean
         echo "Vulnerability scan completed: no known vulnerable packages reported."
     fi
     return "$rc"

@@ -811,18 +811,6 @@ check_service_security() {
         result_fail "ClamAV freshclam is not enabled" "$(systemctl is-enabled clamav-freshclam 2>/dev/null || echo 'not found')"
     fi
 
-    local auto_update=false
-    for timer in pacman-autoupdate.timer pacman-auto-update.timer arch-audit.timer unattended-upgrades.timer auto-update.timer; do
-        if systemctl is-active --quiet "$timer" 2>/dev/null; then
-            auto_update=true
-            result_pass "Package update/security audit timer is active ($timer)"
-            break
-        fi
-    done
-    if [[ "$auto_update" == false ]]; then
-        result_fail "No package update/security audit timer found" "checked: pacman-autoupdate, arch-audit"
-    fi
-
     local rkhunter_timer=""
     for timer in rkhunter-check.timer rkhunter.timer; do
         if systemctl is-active --quiet "$timer" 2>/dev/null; then
@@ -838,6 +826,42 @@ check_service_security() {
         result_warn "rkhunter timer is enabled but not active" "$rkhunter_timer"
     elif [[ -z "$rkhunter_timer" ]]; then
         result_fail "rkhunter timer is not active" "checked: rkhunter-check.timer, rkhunter.timer"
+    fi
+}
+
+# Require evidence from the scanner, not just a scheduled job. The optional
+# root is used by offline regression fixtures; main always checks the host.
+check_package_security() {
+    category_header "Package Vulnerability Scanning"
+    local root="${1:-}" state checked extra now
+    local status="$root/var/log/arch-audit.status" report="$root/var/log/arch-audit.log"
+    if systemctl is-enabled --quiet arch-audit.timer 2>/dev/null &&
+       systemctl is-active --quiet arch-audit.timer 2>/dev/null; then
+        result_pass "Daily package vulnerability scan is enabled and active"
+    else
+        result_fail "arch-audit.timer is not enabled and active" "enable --now arch-audit.timer"
+    fi
+    if [[ "$(systemctl show arch-audit.service -p Result --value 2>/dev/null)" != success ||
+          "$(systemctl show arch-audit.service -p ExecMainStatus --value 2>/dev/null)" != 0 ]]; then
+        result_fail "Latest scheduled package scan failed or its status is unavailable" "review journalctl -u arch-audit.service"
+        return
+    fi
+    if [[ ! -r "$status" || ! -f "$report" ]]; then
+        result_fail "No completed package scan evidence" "run systemctl start arch-audit.service with the updated scanner"
+        return
+    fi
+    IFS=' ' read -r state checked extra < "$status" || true
+    now=$(date +%s)
+    if [[ ! "$checked" =~ ^[1-9][0-9]{0,10}$ || -n "$extra" ]]; then
+        result_fail "Invalid package scan status" "$status"
+    elif (( checked > now || now - checked > 172800 )); then
+        result_fail "Package scan is stale or has a future timestamp" "a completed scan within 48 hours is required"
+    elif [[ "$state" != clean ]]; then
+        result_fail "Latest package scan is not clean ($state)" "review $report and journalctl -u arch-audit.service"
+    elif [[ -s "$report" ]]; then
+        result_fail "Package vulnerability report contains findings" "review $report"
+    else
+        result_pass "Latest package scan completed within 48 hours with no known vulnerabilities"
     fi
 }
 
@@ -1107,6 +1131,7 @@ main() {
     check_ssh_post_quantum
     check_network_security
     check_service_security
+    check_package_security
     check_boot_security
     check_disabled_modules
     check_optional_hardening

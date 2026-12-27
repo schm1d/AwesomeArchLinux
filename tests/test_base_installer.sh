@@ -488,12 +488,13 @@ test_secureboot_enrollment_order_and_safety_rails() {
         fi
     done
     SB_TMP="$(mktemp -d)"
-    mkdir -p "$SB_TMP/esp/EFI/systemd" "$SB_TMP/boot" "$SB_TMP/out"
+    mkdir -p "$SB_TMP/esp/EFI/systemd" "$SB_TMP/boot" "$SB_TMP/out" "$SB_TMP/efivars"
     printf 'loader\n' > "$SB_TMP/esp/EFI/systemd/systemd-bootx64.efi"
     printf 'kernel\n' > "$SB_TMP/boot/vmlinuz-linux"
     # Redirect the fixed system paths into the fixture and make the firmware
     # mode controllable; everything else is the real script.
     sed -e "s#/var/lib/sbctl/GUID#$SB_TMP/absent1#; s#/usr/share/secureboot/GUID#$SB_TMP/absent2#; s#/etc/awesome-secureboot.conf#$SB_TMP/absent3#" \
+        -e "s#/sys/firmware/efi/efivars#$SB_TMP/efivars#g" \
         -e "s#^LOGFILE=.*#LOGFILE=\"$SB_TMP/out/log\"#" \
         -e "s#^RESIGN_HELPER=.*#RESIGN_HELPER=\"$SB_TMP/out/awesome-efi-resign\"#" \
         -e "s#^RESIGN_HOOK=.*#RESIGN_HOOK=\"$SB_TMP/out/hooks/resign.hook\"#" \

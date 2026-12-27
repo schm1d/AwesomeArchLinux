@@ -898,9 +898,9 @@ cat > "$SECURITY_CONF" <<'HEADERS'
 add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
 
 # --- [2] Content-Security-Policy ---
-# Practical baseline that works with Google Fonts, analytics, and common CDNs.
-# Review and tighten for your specific application.
-add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; upgrade-insecure-requests" always;
+# Same-origin baseline: no inline execution or implicit third-party trust.
+# Applications needing inline code should emit per-response nonces or hashes.
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; upgrade-insecure-requests" always;
 
 # --- [3] Permissions-Policy ---
 # Deny all powerful browser APIs by default. Enable only what your app needs.
@@ -913,13 +913,12 @@ add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 add_header X-Content-Type-Options "nosniff" always;
 
 # --- [6] X-Frame-Options ---
-# Prevents clickjacking. SAMEORIGIN allows same-origin iframes (OAuth popups, payment gateways).
-add_header X-Frame-Options "SAMEORIGIN" always;
+# Prevents all framing, consistent with CSP frame-ancestors.
+add_header X-Frame-Options "DENY" always;
 
 # --- [7] Cross-Origin-Embedder-Policy (COEP) ---
-# Set to "unsafe-none" because we load cross-origin resources (Google Fonts,
-# Analytics) that don't set CORP/CORS headers. Use "require-corp" only for
-# sites that serve all resources from same-origin or CORS-enabled CDNs.
+# Enable "require-corp" after checking all application resources for CORP/CORS
+# compatibility. CSP already restricts resource origins by default.
 add_header Cross-Origin-Embedder-Policy "unsafe-none" always;
 
 # --- [8] Cross-Origin-Opener-Policy (COOP) ---

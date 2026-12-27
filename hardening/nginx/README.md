@@ -69,11 +69,11 @@ All six graded headers are set, plus OWASP-recommended Cross-Origin headers (inc
 | Header | Value | Purpose |
 |--------|-------|---------|
 | `Strict-Transport-Security` | `max-age=63072000; includeSubDomains; preload` | Force HTTPS for 2 years, preload-ready |
-| `Content-Security-Policy` | Practical baseline (`'self'`, Google Fonts/Analytics, `frame-ancestors 'none'`) | Mitigate XSS and framing |
+| `Content-Security-Policy` | Same-origin scripts/styles/resources; no inline execution, third-party defaults, objects, or framing | Mitigate XSS and framing |
 | `Permissions-Policy` | Powerful browser APIs denied by default (`fullscreen=(self)`) | Block camera, mic, geolocation, etc. |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | Limit referrer leakage |
 | `X-Content-Type-Options` | `nosniff` | Prevent MIME-type sniffing |
-| `X-Frame-Options` | `SAMEORIGIN` | Prevent cross-origin clickjacking |
+| `X-Frame-Options` | `DENY` | Prevent all framing, consistent with CSP |
 | `Cross-Origin-Embedder-Policy` | `unsafe-none` | Compatible with cross-origin fonts/CDNs out of the box |
 | `Cross-Origin-Opener-Policy` | `same-origin` | Isolate browsing context (XS-Leak defense) |
 | `Cross-Origin-Resource-Policy` | `same-origin` | Prevent cross-origin resource loading |
@@ -132,12 +132,9 @@ certbot renew --dry-run
 
 ### Content-Security-Policy
 
-The default CSP provides a practical baseline (allowing `'self'`, inline styles/scripts, and Google Fonts/Analytics) so common sites render cleanly out of the box. Tighten it to strict `'self'`-only or tailor it to your specific CDNs:
+The default CSP allows same-origin resources, blocks inline scripts/styles, objects and frames, and forbids changes to the document base URL. Google Fonts/Analytics and other third parties are not trusted implicitly. Existing applications relying on inline code or external resources may need changes before deploying this policy.
 
-```nginx
-# Example: tighten CSP to strict same-origin + explicit CDN without 'unsafe-inline' scripts
-add_header Content-Security-Policy "default-src 'self'; script-src 'self' https://cdn.example.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://api.example.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; upgrade-insecure-requests" always;
-```
+Move static inline scripts and styles to same-origin files. If inline execution is necessary, have the application generate a fresh unpredictable nonce per response (in both CSP and the matching element), or use exact content hashes for fixed inline code. Do not put a static nonce in an nginx snippet. An application's policy should replace this baseline rather than adding a second, conflicting CSP header. Add only the resource origins the application actually needs and test its pages and browser console after `nginx -t` succeeds.
 
 ### Cross-Origin Headers
 

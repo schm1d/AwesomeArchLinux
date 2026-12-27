@@ -272,9 +272,21 @@ After rebooting into your new system:
 3. Check firewall rules: `sudo nft list ruleset`
 4. Verify SSH listener: `ss -tlnp | grep ssh`
 5. Confirm audit daemon and immutable rules: `systemctl status auditd audit-rules.service` and `sudo auditctl -s` (`enabled 2`)
-6. Run vulnerability scan: `sudo systemctl start arch-audit.service` and review `/var/log/arch-audit.log`
+6. Run vulnerability scan: `sudo systemctl start arch-audit.service` and review `/var/log/arch-audit.log` plus `/var/log/arch-audit.status`
 7. Check `systemctl status awesome-journal-sealing.service`, move `/root/journal-sealing/verification-<machine-id>.txt` to trusted off-machine storage, verify the copy, and remove the local verification file (never move `/var/log/journal/<machine-id>/fss`)
 8. Run a full system audit: `sudo lynis audit system`
+
+The package compliance check requires an enabled, active `arch-audit.timer`, a successful last service result, and a clean completed scan no older than 48 hours. Failed fetches preserve the previous report but mark the latest attempt as failed; interrupted scans remain marked `running`. Findings and missing/stale status fail the check. Reports, status and scan locks are root-only. This checks known package advisories, not every possible application or configuration weakness.
+
+For existing installations whose `arch-audit-check` already sources `/usr/local/lib/awesomearchlinux/chroot-security.sh`, deploy the updated library without rerunning the base installer:
+
+```bash
+sudo install -o root -g root -m 0644 base/lib/chroot-security.sh /usr/local/lib/awesomearchlinux/chroot-security.sh
+sudo systemctl start arch-audit.service
+sudo ./utils/audit-check.sh
+```
+
+A scan with findings exits nonzero deliberately. Review the report, apply available updates with `pacman -Syu`, and review advisories without fixes before rerunning the scan.
 
 ---
 

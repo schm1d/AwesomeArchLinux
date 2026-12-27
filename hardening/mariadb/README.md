@@ -5,7 +5,7 @@ Installs and hardens [MariaDB](https://archlinux.org/packages/extra/x86_64/maria
 - **Secure defaults** (no anonymous users, no test database, no remote root)
 - **Network isolation** (local-only by default)
 - **Strict SQL mode** and file access restrictions
-- **Optional TLS encryption** with self-signed or real certificates
+- **TLS encryption** with self-signed or real certificates (mandatory for remote access)
 - **systemd service hardening**
 - **Slow query logging** with logrotate
 
@@ -25,7 +25,8 @@ This installs MariaDB, initializes the database, runs security hardening, writes
 | `--ssl` | Enable TLS (preserves existing certs; generates self-signed if absent) | off |
 | `--rotate-ssl` | Enable TLS and regenerate self-signed certificates even if present | off |
 | `--local-only` | Bind to 127.0.0.1 only | on |
-| `--no-local` | Bind to 0.0.0.0 (accept remote connections) | off |
+| `--no-local` | Bind to 0.0.0.0; requires TLS and an allowlist | off |
+| `--allow-cidr CIDR` | One IPv4 client network, `/1`–`/32`, with no host bits | required for remote access |
 | `--rotate-root-password` | Generate a new root password even if `/root/.mariadb-root-pass` exists | off |
 | `-h` | Show help | |
 
@@ -38,9 +39,11 @@ sudo ./mariadb.sh
 # Custom port with TLS
 sudo ./mariadb.sh -p 3307 --ssl
 
-# TLS + accept remote connections
-sudo ./mariadb.sh --ssl --no-local
+# TLS + allow only this client network
+sudo ./mariadb.sh --ssl --no-local --allow-cidr 192.0.2.0/24
 ```
+
+Remote mode requires the installer's persistent nftables configuration (`flush ruleset` and an existing `inet filter input` chain). The installer persists the client allowlist and drop guards before starting MariaDB. The guards also block unauthorized traffic ahead of existing broad accept/established-connection rules; IPv6 is blocked because this mode listens on IPv4 only. Reruns replace only this service's marked rules, and local-only mode removes them. Firewall setup failures abort before service startup. TLS clients must trust your CA and verify the server identity; self-signed certificates are not automatically trusted.
 
 ### Re-running on an existing server
 
