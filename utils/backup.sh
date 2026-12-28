@@ -151,6 +151,19 @@ load_passphrase() {
     BORG_PASSPHRASE="$(cat "$PASSPHRASE_FILE")"
 }
 
+backup_source_paths() {
+    local root="${1:-}" path
+    for path in /etc /home /root /var/lib /var/log /var/spool/cron /opt; do
+        printf '%s\n' "$root$path"
+    done
+    # These are optional on a workstation, but hold the default website and
+    # application deployments. Missing optional roots should not warn on every
+    # backup. The root argument supports offline source-selection checks.
+    for path in /var/www /srv; do
+        [[ ! -d "$root$path" ]] || printf '%s\n' "$root$path"
+    done
+}
+
 # =============================================================================
 # INIT MODE
 # =============================================================================
@@ -208,6 +221,7 @@ if [[ "$DO_BACKUP" == true ]]; then
 
     ARCHIVE_NAME="${HOST_PREFIX}-$(date +%Y-%m-%d_%H:%M)"
     info "Archive name: $ARCHIVE_NAME"
+    mapfile -t BACKUP_PATHS < <(backup_source_paths)
 
     # Exclude the active logfile, journal, and the repo itself so mid-backup
     # writes do not cause exit code 1 warnings to abort --prune.
@@ -234,13 +248,7 @@ if [[ "$DO_BACKUP" == true ]]; then
         --exclude '**/.local/share/Trash'               \
         --exclude '**/lost+found'                       \
         "${REPO}::${ARCHIVE_NAME}"                      \
-        /etc                                            \
-        /home                                           \
-        /root                                           \
-        /var/lib                                        \
-        /var/log                                        \
-        /var/spool/cron                                 \
-        /opt || borg_rc=$?
+        "${BACKUP_PATHS[@]}" || borg_rc=$?
 
     if (( borg_rc == 1 )); then
         warn "Borg completed with warnings (rc=1; e.g., file changed while reading)."

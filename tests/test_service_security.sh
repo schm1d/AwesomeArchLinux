@@ -38,7 +38,9 @@ test_service_firewalls() {
     eval "$(extract_shell_function hardening/mariadb/mariadb.sh configure_mariadb_firewall)"
     eval "$(extract_shell_function hardening/nodejs/nodejs.sh protect_node_backend)"
     local AAL_NFT_CONFIG="$TMPDIR/nftables.conf" LOCAL_ONLY=false REMOTE_CIDR=192.0.2.0/24 PORT=3306 APP_NAME=api
-    local NFT_CALLS="$TMPDIR/calls" NFT_APPLY_FAIL=false NFT_VALIDATE_FAIL=false
+    local NFT_CALLS="$TMPDIR/calls" NFT_APPLY_FAIL=false NFT_VALIDATE_FAIL=false OLD_LISTENER=""
+    ss() { printf '%s' "$OLD_LISTENER"; }
+    warn() { :; }
     printf 'flush ruleset\ntable inet filter { chain input { type filter hook input priority 0; policy accept; } }\n' > "$AAL_NFT_CONFIG"
     install() {
         [[ "$1 $2 $3 $4" == '-o root -g root' ]] || return 99
@@ -71,6 +73,12 @@ test_service_firewalls() {
     assert_contains "$(cat "$AAL_NFT_CONFIG")" 'iifname != "lo" tcp dport 3000 drop'
     PORT=3001
     protect_node_backend
+    assert_contains "$(cat "$AAL_NFT_CONFIG")" 'tcp dport 3000 drop' 'old guard retained during migration'
+    OLD_LISTENER='LISTEN 0 128 0.0.0.0:3000 0.0.0.0:*'
+    protect_node_backend finalize
+    assert_contains "$(cat "$AAL_NFT_CONFIG")" 'tcp dport 3000 drop' 'still-listening old backend stays guarded'
+    OLD_LISTENER=""
+    protect_node_backend finalize
     assert_not_contains "$(cat "$AAL_NFT_CONFIG")" 'tcp dport 3000'
     assert_contains "$(cat "$AAL_NFT_CONFIG")" 'tcp dport 3001 drop'
     LOCAL_ONLY=true

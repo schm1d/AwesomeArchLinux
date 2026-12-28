@@ -14,6 +14,10 @@ For a new host with port 80 free, one bootstrap option is `sudo certbot certonly
 
 The installer's nftables ruleset (`flush ruleset` and `inet filter input`) is required. A persistent guard blocks all non-loopback connections to the backend port over IPv4 and IPv6, even if application code listens on all interfaces. Keep the app listening on `127.0.0.1` as defense in depth. Allow public ports 80/443 in the host and upstream firewalls as appropriate.
 
+The backend port must be free or owned exclusively by this application's managed systemd service. The installer checks socket ownership before setup and before installing firewall guards, so selecting SSH's port or another service's port fails without blocking that listener. It requires `ss` from `iproute2` and visible process IDs in the systemd cgroup.
+
+When changing ports, both the old and new backend ports remain guarded until the restarted application is active and owns its listening socket. Setup waits up to 30 seconds for readiness. A missing entry point, restart failure or readiness timeout returns an error, restores the previous nginx configuration, and retains the guards. An old port remains guarded if any process still listens there; rerun setup after resolving that listener to remove its obsolete guard. This rollback restores nginx configuration only, not application files, environment or service units. Concurrent setup runs for the same application are serialized, and shared nftables configuration writes use a common lock.
+
 ### Options
 
 | Flag | Description | Default |
@@ -120,7 +124,7 @@ An unattached enforce-mode AppArmor profile (`profile <APP_NAME> flags=(enforce)
 
 ### 8. Automated npm Audit
 
-A systemd timer runs `npm audit --omit=dev --cache /tmp/npm-cache` weekly as the unprivileged `<APP_USER>` account (with `PrivateTmp=true` and `UMask=0077`), logs results to `/var/log/<APP_NAME>/`, and optionally sends notifications via mail or webhook.
+A systemd timer runs `npm audit --omit=dev --cache /tmp/npm-cache` weekly as the unprivileged `<APP_USER>` account (with `PrivateTmp=true` and `UMask=0077`), logs results to `/var/log/<APP_NAME>/`, and optionally sends notifications via mail or webhook. The audit preserves npm's exit status: findings at the configured audit threshold and scan errors mark the systemd audit service as failed.
 
 Each application has a separate audit script (`/usr/local/bin/<APP_NAME>-audit.sh`). If upgrading from an older setup, rerun setup for each previously configured app using its original name and path to update its timer's service.
 

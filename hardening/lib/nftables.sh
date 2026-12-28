@@ -71,7 +71,7 @@ aal_nft_persist_block() (
 
     local block_id="${1:-}"
     local config="${AAL_NFT_CONFIG:-/etc/nftables.conf}"
-    local begin_marker end_marker body stripped candidate backup begin_count end_count
+    local begin_marker end_marker body stripped candidate backup begin_count end_count lock_fd
     local guard_line="" keep="${AAL_NFT_BACKUP_KEEP:-5}"
     local -a old_backups=()
 
@@ -83,6 +83,12 @@ aal_nft_persist_block() (
         printf 'nftables config not found: %s\n' "$config" >&2
         return 1
     }
+    # Lock a stable sidecar, not the configuration inode (writers may replace
+    # it). Canonicalize aliases so every caller serializes the same ruleset.
+    config=$(readlink -f -- "$config") || return 1
+    umask 077
+    exec {lock_fd}>"${config}.lock" || return 1
+    flock -x "$lock_fd" || return 1
     grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset([[:space:]]|$)' "$config" || {
         printf '%s must own the complete ruleset with "flush ruleset" before managed blocks can be installed.\n' "$config" >&2
         return 1
@@ -185,12 +191,13 @@ aal_nft_remove_live_rules() {
 # Re-inserts the live rules of every guard block so they sit above rules that
 # were inserted after them. Call this once a script has added its own live
 # accept rules. Only rules that are currently live are moved; the new copy is
-# added before the old one is deleted, so the guard is never absent.
+# added in the same atomic transaction that deletes the old handles.
 aal_nft_raise_guard_rules() {
     local config="${AAL_NFT_CONFIG:-/etc/nftables.conf}"
     local rule_re='^[[:space:]]*insert[[:space:]]+rule[[:space:]]+([a-z0-9]+)[[:space:]]+([A-Za-z0-9_-]+)[[:space:]]+([A-Za-z0-9_-]+)[[:space:]].*[[:space:]]comment[[:space:]]+"([^"]+)"[[:space:]]*$'
-    local line family table chain rule_comment handle
+    local line family table chain rule_comment handle deletion transaction=""
     local -a old_handles
+    local -A deletions=()
 
     command -v nft &>/dev/null || return 0
     [[ -f "$config" ]] || return 0
@@ -206,9 +213,12 @@ aal_nft_raise_guard_rules() {
             [[ "$handle" =~ ^[0-9]+$ ]] && old_handles+=("$handle")
         done < <(_aal_nft_rule_handles "$family" "$table" "$chain" "$rule_comment")
         (( ${#old_handles[@]} > 0 )) || continue
-        nft -f - <<< "$line" || return 1
+        # Gather all replacements before changing live rules. Several ports
+        # can share one comment during a migration; replacing each line on its
+        # own would delete the rule inserted for the preceding port.
+        transaction+="$line"$'\n'
         for handle in "${old_handles[@]}"; do
-            nft delete rule "$family" "$table" "$chain" handle "$handle" || true
+            deletions["delete rule $family $table $chain handle $handle"]=1
         done
     done < <(
         awk "$_AAL_NFT_GUARD_AWK"'
@@ -223,4 +233,8 @@ aal_nft_raise_guard_rules() {
             inside { block_line($0); buffered[++count] = $0 }
         ' "$config"
     )
+    for deletion in "${!deletions[@]}"; do
+        transaction+="$deletion"$'\n'
+    done
+    [[ -z "$transaction" ]] || nft -f - <<< "$transaction"
 }

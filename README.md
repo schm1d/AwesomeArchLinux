@@ -541,7 +541,7 @@ units; hardware daemons also require representative hot-plug coverage.
 - **Automatic backup** &mdash; Daily at 2:00 AM via systemd timer with 30-minute random delay.
 - **Configurable retention** &mdash; Default: 7 daily, 4 weekly, 6 monthly archives.
 - **Managed operations** &mdash; `--init`, `--backup`, `--prune`, `--list`, `--restore` modes.
-- Includes: `/etc`, `/home`, `/root`, `/var/lib`, `/var/log`, `/var/spool/cron`, `/opt`.
+- Includes: `/etc`, `/home`, `/root`, `/var/lib`, `/var/log`, `/var/spool/cron`, `/opt`, plus `/var/www` and `/srv` when present (website files, uploads and application deployments). Existing installations must rerun `backup.sh --init` with their original repository options to refresh the script used by the timer.
 
 #### Monitoring (Prometheus & Grafana)
 

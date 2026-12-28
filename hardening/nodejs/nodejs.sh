@@ -157,22 +157,96 @@ grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset([[:space:]]|$)' "${AAL_NFT_CONFI
 nft list chain inet filter input >/dev/null || err "The inet filter input chain is required"
 nft -c -f "${AAL_NFT_CONFIG:-/etc/nftables.conf}" || err "Invalid persistent nftables ruleset"
 
+# Every listener must belong to the already managed application service.
+# An empty query is safe for preflight, but is not sufficient for readiness.
+validate_node_backend_port() {
+    local require_listener="${1:-false}" listeners line pid group process_group found
+    command -v ss >/dev/null || { echo "ss (iproute2) is required to check backend port ownership" >&2; return 1; }
+    listeners=$(ss -H -ltnp "sport = :$PORT") || return 1
+    if [[ -z "$listeners" ]]; then
+        [[ "$require_listener" == false ]]
+        return
+    fi
+    generated_here "/etc/systemd/system/$APP_NAME.service" || {
+        echo "Backend port $PORT is already in use by another service" >&2; return 1;
+    }
+    group=$(systemctl show "$APP_NAME.service" -p ControlGroup --value) || return 1
+    [[ "$group" == /* && "$group" != / ]] || return 1
+    while IFS= read -r line; do
+        found=false
+        # Require visible PIDs on every listener. UID or process names alone
+        # cannot establish ownership (several apps may share a service user).
+        while [[ "$line" =~ pid=([0-9]+) ]]; do
+            pid="${BASH_REMATCH[1]}"
+            process_group=$(awk -F: '$1 == "0" { print $3 }' "/proc/$pid/cgroup") || return 1
+            if [[ "$process_group" != "$group" && "$process_group" != "$group/"* ]]; then
+                echo "Backend port $PORT is occupied outside $APP_NAME.service" >&2
+                return 1
+            fi
+            found=true
+            line="${line#*pid=$pid}"
+        done
+        [[ "$found" == true ]] || { echo "Cannot establish ownership of backend port $PORT" >&2; return 1; }
+    done <<< "$listeners"
+}
+
 protect_node_backend() {
-    local block_id comment handle transaction
-    # Hex encoding preserves case and avoids collisions between application names.
+    local phase="${1:-preserve}" block_id comment handle transaction saved live line old_port listeners
+    local ports="$PORT" body="" config="${AAL_NFT_CONFIG:-/etc/nftables.conf}"
+    [[ "$phase" == preserve || "$phase" == finalize ]] || return 1
     block_id="nodejs-$(printf '%s' "$APP_NAME" | od -An -tx1 | tr -d ' \n')-backend"
     comment="awesome-$block_id"
-    aal_nft_persist_block "$block_id" <<EOF || return
-insert rule inet filter input iifname != "lo" tcp dport $PORT drop comment "$comment"
-EOF
+    # Preserve every previously guarded port until the new process is ready.
+    # Read live rules too, so an interrupted prior run cannot lose protection.
+    saved=$(awk -v begin="# BEGIN AwesomeArchLinux: $block_id" -v end="# END AwesomeArchLinux: $block_id" '
+        $0 == begin { inside=1; next }
+        $0 == end { inside=0; next }
+        inside { print }
+    ' "$config") || return 1
+    live=$(nft -a list chain inet filter input) || return 1
+    while IFS= read -r line; do
+        [[ "$line" == *"comment \"$comment\""* ]] || continue
+        [[ "$line" =~ tcp[[:space:]]dport[[:space:]]([0-9]+)[[:space:]] ]] || return 1
+        old_port="${BASH_REMATCH[1]}"
+        [[ " $ports " != *" $old_port "* ]] || continue
+        if [[ "$phase" == finalize ]]; then
+            listeners=$(ss -H -ltn "sport = :$old_port") || return 1
+            [[ -n "$listeners" ]] || continue
+            warn "Keeping the guard on old backend port $old_port because a listener remains"
+        fi
+        ports+=" $old_port"
+    done <<< "$saved
+$live"
+    for old_port in $ports; do
+        body+="insert rule inet filter input iifname != \"lo\" tcp dport $old_port drop comment \"$comment\""$'\n'
+    done
+    aal_nft_persist_block "$block_id" <<< "$body" || return 1
     transaction=$(
         while IFS= read -r handle; do
             [[ "$handle" =~ ^[0-9]+$ ]] || continue
             printf 'delete rule inet filter input handle %s\n' "$handle"
         done < <(_aal_nft_rule_handles inet filter input "$comment")
-        printf 'insert rule inet filter input iifname != "lo" tcp dport %s drop comment "%s"\n' "$PORT" "$comment"
+        printf '%s' "$body"
     )
     nft -f - <<< "$transaction"
+}
+
+start_node_application() {
+    local attempt
+    [[ -f "$ENTRY_POINT" ]] || { warn "Entry point not found: $ENTRY_POINT"; return 1; }
+    systemctl daemon-reload || return 1
+    systemctl enable "$APP_NAME.service" || return 1
+    systemctl restart "$APP_NAME.service" || return 1
+    # Type=simple may report active before Node has bound its socket. Allow up
+    # to 30 seconds, and require the listener to belong to this service.
+    for (( attempt=0; attempt<15; attempt++ )); do
+        if systemctl is-active --quiet "$APP_NAME.service" && validate_node_backend_port true; then
+            return 0
+        fi
+        sleep 2
+    done
+    warn "$APP_NAME did not become ready on port $PORT; check journalctl -u $APP_NAME"
+    return 1
 }
 
 # This path is passed to recursive ownership changes. Resolve symlinks and
@@ -223,6 +297,13 @@ if ! generated_here "/etc/systemd/system/$APP_NAME.service" && ! generated_here 
     fi
 fi
 unset vendor_unit generated_file app_dir
+
+# Serialize reruns for this app, then check socket ownership before any package,
+# environment, unit or firewall changes. Recheck immediately before the guard.
+install -d -o root -g root -m 0700 /run/awesome-nodejs
+exec {NODE_SETUP_LOCK}>"/run/awesome-nodejs/$APP_NAME.lock"
+flock -x "$NODE_SETUP_LOCK"
+validate_node_backend_port || err "Backend port preflight failed; select a free port (-p)"
 
 # Redirect output to logfile as well
 install -d -m 0755 /var/log
@@ -507,6 +588,7 @@ msg "Configuring nginx reverse proxy..."
 
 # Prevent access around HTTPS even if application code binds to 0.0.0.0/::.
 # Install this before reloading nginx or starting/restarting the application.
+validate_node_backend_port || err "Backend port became unavailable during setup"
 protect_node_backend
 
 # Install nginx if not present
@@ -868,13 +950,14 @@ echo "" >> "\$AUDIT_LOG"
 
 # Run npm audit on production dependencies only
 cd "\$APP_PATH"
+AUDIT_EXIT=0
 if npm audit --omit=dev --cache /tmp/npm-cache >> "\$AUDIT_LOG" 2>&1; then
     echo "" >> "\$AUDIT_LOG"
     echo "RESULT: No vulnerabilities found." >> "\$AUDIT_LOG"
 else
     AUDIT_EXIT=\$?
     echo "" >> "\$AUDIT_LOG"
-    echo "RESULT: Vulnerabilities detected (exit code \$AUDIT_EXIT)." >> "\$AUDIT_LOG"
+    echo "RESULT: Audit needs attention (findings or scan failure; exit code \$AUDIT_EXIT)." >> "\$AUDIT_LOG"
     echo "Review: \$AUDIT_LOG" >> "\$AUDIT_LOG"
 
     # Optional: send notification via mail (uncomment if postfix/msmtp is configured)
@@ -891,6 +974,7 @@ echo "=== audit complete ===" >> "\$AUDIT_LOG"
 
 # Clean up old audit logs (keep last 30)
 ls -1t "\$LOG_DIR"/npm-audit-*.log 2>/dev/null | tail -n +31 | xargs -r rm -f || true
+exit "\$AUDIT_EXIT"
 EOF
 
 chmod 0755 "$AUDIT_SCRIPT"
@@ -968,24 +1052,15 @@ msg "File permissions locked down"
 
 msg "Enabling and starting $APP_NAME service..."
 
-systemctl daemon-reload
-systemctl enable "$APP_NAME.service"
-
-if [[ -f "$ENTRY_POINT" ]]; then
-    # restart, not start: a re-run must pick up the regenerated unit, environment
-    # and AppArmor profile even when the service is already running.
-    systemctl restart "$APP_NAME.service" || true
-    sleep 2
-    if systemctl is-active --quiet "$APP_NAME.service"; then
-        msg "$APP_NAME service is running"
-    else
-        warn "$APP_NAME service failed to start. Check: journalctl -u $APP_NAME"
+if ! start_node_application; then
+    restore_nginx_site
+    if nginx -t && systemctl is-active --quiet nginx; then
+        systemctl reload nginx || warn "Could not reload the restored nginx configuration"
     fi
-else
-    warn "Entry point not found: $ENTRY_POINT"
-    warn "Service enabled but not started. Deploy your application and run:"
-    warn "  systemctl start $APP_NAME"
+    err "Application startup failed; nginx configuration restored and backend guards retained"
 fi
+protect_node_backend finalize || err "Application is running, but old backend guard cleanup failed"
+msg "$APP_NAME service is running and listening on port $PORT"
 
 # =============================================================================
 # 12. SUMMARY
