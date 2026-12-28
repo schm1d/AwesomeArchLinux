@@ -543,6 +543,8 @@ EOF
 if [[ "$ENABLE_SSL" == true ]]; then
     cat >> "$HARDENING_CONF" <<EOF
 # --- SSL/TLS ---
+# Keep the linked TLS library's group defaults (hybrid PQ on OpenSSL 3.5+).
+# TLS 1.3 and a compatible client are required to negotiate hybrid PQ.
 ssl-ca                  = /etc/mysql/ssl/ca-cert.pem
 ssl-cert                = /etc/mysql/ssl/server-cert.pem
 ssl-key                 = /etc/mysql/ssl/server-key.pem

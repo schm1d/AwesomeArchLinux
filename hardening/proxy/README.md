@@ -321,6 +321,10 @@ TPROXY preserves the original client source IP (the origin server sees the real 
 | `/etc/systemd/system/dnsmasq.service.d/hardening.conf` | dnsmasq hardening (if enabled) |
 | `/etc/systemd/resolved.conf.d/disable-stub.conf` | Disables the systemd-resolved stub listener (if DNS filtering is enabled and resolved was using port 53) |
 
+## Post-quantum transport
+
+The SSL-bump listener retains DH parameters without pinning one ECDH curve. This allows a supporting OpenSSL to negotiate hybrid TLS 1.3. Verify the client-to-proxy and proxy-to-origin legs separately; the proxy's interception CA remains a conventional certificate authority. TLS tunnels use the client and origin's negotiated policy. See the [service coverage and verification guide](../post-quantum/README.md#service-coverage-2026-12-28).
+
 ## References
 
 - [Squid Documentation](http://www.squid-cache.org/Doc/)

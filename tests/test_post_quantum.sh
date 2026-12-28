@@ -132,8 +132,71 @@ EOF
     done
 }
 
+test_database_and_mail_groups() {
+    eval "$(extract_shell_function hardening/postgresql/postgresql.sh postgres_tls_group_policy)"
+    eval "$(extract_shell_function hardening/postfix/postfix.sh postfix_tls_group_policy)"
+    local PG_DESCRIBE='ssl_groups string default' SSL_GROUPS='x25519:X25519MLKEM768:secp256r1' PG_QUERY_FAIL=false
+    postgres() { [[ "$PG_QUERY_FAIL" == false ]] || return 1; printf '%s\n' "$PG_DESCRIBE"; }
+    openssl() { printf '%s\n' "$SSL_GROUPS"; }
+    assert_eq "$(postgres_tls_group_policy)" "ssl_groups = 'X25519MLKEM768:X25519:prime256v1'"
+    SSL_GROUPS='x25519:secp256r1'
+    assert_eq "$(postgres_tls_group_policy 2>"$TMPDIR/warning")" ''
+    assert_contains "$(cat "$TMPDIR/warning")" 'Cannot confirm'
+    SSL_GROUPS=X25519MLKEM768; PG_DESCRIBE='ssl_ecdh_curve string prime256v1'
+    assert_eq "$(postgres_tls_group_policy 2>"$TMPDIR/warning")" ''
+    assert_contains "$(cat "$TMPDIR/warning")" 'upgrade to 18+'
+    PG_QUERY_FAIL=true
+    if postgres_tls_group_policy; then fail 'failed PostgreSQL query accepted'; fi
+    PG_QUERY_FAIL=false; PG_DESCRIBE='ssl_groups string default'
+    openssl() { return 1; }
+    assert_eq "$(postgres_tls_group_policy 2>"$TMPDIR/warning")" ''
+    assert_contains "$(cat "$TMPDIR/warning")" 'Cannot confirm'
+    local policy version
+    policy=$(postfix_tls_group_policy 3.10)
+    assert_contains "$policy" 'tls_eecdh_auto_curves ='
+    assert_contains "$policy" 'tls_ffdhe_auto_groups ='
+    for version in 3.11 3.12 4.0; do
+        policy=$(postfix_tls_group_policy "$version")
+        assert_not_contains "$policy" 'tls_eecdh_auto_curves ='
+        assert_contains "$policy" 'native Postfix'
+    done
+    policy=$(postfix_tls_group_policy 3.9 2>"$TMPDIR/warning")
+    assert_not_contains "$policy" 'tls_eecdh_auto_curves ='
+    assert_contains "$(cat "$TMPDIR/warning")" 'Upgrade Postfix'
+    if postfix_tls_group_policy broken; then fail 'invalid Postfix version accepted'; fi
+}
+
+test_service_group_wiring() {
+    # The extracted template consumes TLS_CIPHERS through eval.
+    # shellcheck disable=SC2034
+    local block config TLS_CIPHERS=fixture POSTFIX_GROUP_POLICY
+    POSTFIX_GROUP_POLICY=$(extract_shell_function hardening/postfix/postfix.sh postfix_tls_group_policy)
+    eval "$POSTFIX_GROUP_POLICY"
+    POSTFIX_GROUP_POLICY=$(postfix_tls_group_policy 3.10)
+    block=$(awk '/^tls_high_cipherlist = / { emit=1 } emit { print } emit && /^smtpd_tls_loglevel = / { exit }' "$REPO_ROOT/hardening/postfix/postfix.sh")
+    config=$(eval 'cat <<EOF
+'"$block"'
+EOF')
+    assert_contains "$config" 'tls_eecdh_auto_curves ='
+    assert_contains "$config" 'tls_ffdhe_auto_groups ='
+    block=$(awk '/^ssl = required$/ { emit=1 } emit { print } emit && /^ssl_server / { exit }' "$REPO_ROOT/hardening/postfix/postfix.sh")
+    assert_contains "$block" $'ssl_curve_list =\n'
+    # Squid's optional curve prefix overrides every TLS group's library
+    # default, including TLS 1.3. Keep DH params without pinning an EC curve.
+    local proxy
+    proxy=$(script_code "$REPO_ROOT/hardening/proxy/proxy.sh")
+    assert_contains "$proxy" 'tls-dh=${SQUID_SSL_DIR}/dhparam.pem'
+    assert_not_contains "$proxy" 'tls-dh=prime256v1:'
+    local pg
+    pg=$(script_code "$REPO_ROOT/hardening/postgresql/postgresql.sh")
+    assert_contains "$pg" 'PG_TLS_GROUP_POLICY=$(postgres_tls_group_policy)'
+    assert_contains "$pg" $'\n$PG_TLS_GROUP_POLICY\nEOF'
+}
+
 run_test 'SSH capability selection, compatibility, strict mode and failure cases' test_kex_capabilities
 run_test 'SSH client atomic validation, precedence, permissions and reruns' test_client_transaction
 run_test 'PQ audit distinguishes availability, requirement and failed queries' test_pq_audit
 run_test 'nginx parses generated default and PQ-only TLS configurations' test_nginx_tls_config
+run_test 'PostgreSQL and Postfix choose version-compatible hybrid group policies' test_database_and_mail_groups
+run_test 'Generated database, mail and proxy settings preserve hybrid group negotiation' test_service_group_wiring
 finish_test_file test_post_quantum.sh

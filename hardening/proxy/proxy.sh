@@ -605,7 +605,9 @@ http_port 127.0.0.1:${LOCAL_MGR_PORT}
 http_port ${HTTP_PORT} intercept
 EOF
 
-# SSL bump port (conditional)
+# SSL bump port (conditional). Leave the ECDH curve unspecified so modern
+# OpenSSL can negotiate hybrid PQ groups; a prime256v1 prefix pins all TLS
+# handshakes to that classical group. Retain the TLS 1.2 DH parameters.
 if [[ "$SSL_BUMP" == true ]]; then
     cat >> "$SQUID_CONF" <<EOF
 https_port ${HTTPS_PORT} intercept ssl-bump \\
@@ -613,7 +615,7 @@ https_port ${HTTPS_PORT} intercept ssl-bump \\
   tls-key=${SQUID_SSL_DIR}/squid-ca.key \\
   generate-host-certificates=on \\
   dynamic_cert_mem_cache_size=16MB \\
-  tls-dh=prime256v1:${SQUID_SSL_DIR}/dhparam.pem
+  tls-dh=${SQUID_SSL_DIR}/dhparam.pem
 EOF
 fi
 

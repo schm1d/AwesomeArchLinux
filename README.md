@@ -187,6 +187,8 @@ Classical Curve25519 fallback stays enabled for compatibility; `ssh.sh -q` and
 current group defaults (hybrid PQ with OpenSSL 3.5+); `nginx.sh --require-pq`
 requires TLS 1.3 and X25519MLKEM768 for its managed TLS policy.
 
+PostgreSQL, mail and Squid also preserve or explicitly enable supported hybrid TLS groups; older unsupported builds retain compatibility and are documented as coverage gaps.
+
 See the [post-quantum configuration and hardening review](hardening/post-quantum/README.md)
 for deployment, verification, compatibility limits and remaining operational checks.
 SSH identity keys, TLS certificates, Secure Boot and TPM authentication are not
@@ -227,7 +229,7 @@ converted to PQ algorithms by these transport settings.
 #### Web Server Hardening (nginx)
 
 - **nginx-mainline** with Let's Encrypt (certbot) &mdash; One-command setup targeting SSL Labs A+ and securityheaders.com A+.
-- **TLS** &mdash; TLS 1.2 + 1.3 only, ECDHE + AEAD ciphers, X25519/P-384 curves, ECDSA P-384 certificates, session tickets disabled (forward secrecy), HTTP/2.
+- **TLS** &mdash; TLS 1.2 + 1.3 only, ECDHE + AEAD ciphers, library-default groups (hybrid PQ on supporting OpenSSL), ECDSA P-384 certificates, session tickets disabled (forward secrecy), HTTP/2.
 - **Security headers** &mdash; All six securityheaders.com graded headers (HSTS with 2-year preload, CSP, Permissions-Policy, Referrer-Policy, X-Content-Type-Options, X-Frame-Options) plus OWASP Cross-Origin headers (COEP, COOP, CORP).
 - **Hardening** &mdash; Buffer limits, Slowloris timeouts, gzip disabled (BREACH prevention), dotfile/sensitive-file blocking, server tokens hidden.
 - **Auto-renewal** &mdash; systemd timer runs certbot twice daily with nginx reload hook.

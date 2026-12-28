@@ -601,6 +601,10 @@ CREATE POLICY user_isolation ON sensitive_data
 | `/var/lib/postgres/data/log/postgresql-<day>.log` | Server logs, one per day of the month, recycled monthly |
 | `/var/log/postgresql-hardening-*.log` | Script execution log |
 
+## Post-quantum transport
+
+PostgreSQL 18+ uses `ssl_groups` to prefer X25519MLKEM768 when the installed OpenSSL exposes it, with X25519/P-256 fallback. Older PostgreSQL or TLS builds warn and retain native settings. Upgrade and rerun setup, then verify the negotiated group; TLS 1.3 alone is not proof of PQ key exchange. See the [service coverage and verification guide](../post-quantum/README.md#service-coverage-2026-12-28).
+
 ## References
 
 - [PostgreSQL Documentation](https://www.postgresql.org/docs/current/)

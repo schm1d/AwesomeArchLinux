@@ -88,15 +88,121 @@ proxies, CDNs and load balancers can override or terminate this policy. React
 and WordPress vhosts inherit it when using the common nginx hardening config;
 standalone setups need separate verification.
 
+## Service coverage (2026-12-28)
+
+The default policy enables hybrid post-quantum key exchange wherever the service
+and its TLS library support it, while retaining classical compatibility. This
+is not PQ-only enforcement: an older peer can still negotiate classical TLS.
+Run a complete Arch upgrade before rerunning the relevant setup scripts; an
+updated `openssl` CLI alone does not upgrade a bundled or separately linked TLS
+library. Existing running services must be restarted to load new libraries.
+
+| Service | Generated policy and verification boundary |
+| --- | --- |
+| SSH, including SSH-based Git/transfers | Supported ML-KEM/X25519 and SNTRUP/X25519 exchanges first. `-q` requires a hybrid exchange. Per-user SSH overrides still need review. |
+| nginx; Node.js, React and WordPress vhosts | Linked OpenSSL defaults allow hybrid TLS 1.3; shared nginx `--require-pq` enforces X25519MLKEM768. Check each vhost for overrides. |
+| PostgreSQL | On 18+ with `ssl_groups` and detected OpenSSL support, explicitly prefer `X25519MLKEM768:X25519:prime256v1`. Older builds warn and keep native settings; they are not reported as PQ-enabled. |
+| Postfix SMTP client and server | 3.10 clears both legacy group lists so OpenSSL selects its modern defaults. 3.11+ retains the native PQ-aware defaults, including its SMTP compatibility handling. Earlier versions warn that an upgrade is needed. OpenSSL 3.5+ is required for its built-in hybrid groups. |
+| Dovecot IMAP | Explicitly empty `ssl_curve_list` retains OpenSSL defaults for inbound and outbound TLS. |
+| MariaDB | TLS 1.3 is enabled and no classical group override is imposed. A supporting OpenSSL build and connector are needed; other TLS backends must be tested separately. |
+| Squid | Remove the single-curve prefix from `tls-dh`, retaining DH parameters while allowing modern OpenSSL group defaults. Verify both the browser-to-proxy and proxy-to-origin legs when using SSL bump. Tunnels negotiate end-to-end between client and origin. |
+| Node.js/OpenClaw outbound HTTPS, curl and package downloads | No classical group override is added. Negotiation depends on the runtime's actual TLS library, application overrides and destination. |
+| DNS-over-TLS and Chrony NTS | Keep their library policy. These cannot be declared PQ-enabled from `DNSOverTLS=yes` or `nts`: the backend, its effective group list and the upstream all matter. See the GnuTLS note below. |
+| WireGuard | Each peer already gets a random preshared key. This is symmetric protection, not ML-KEM negotiation. |
+| LUKS/Borg and stored mail | Keep their established symmetric encryption formats. A TLS group setting does not migrate stored-data formats or key wrapping. |
+
+PostgreSQL's native group list is classical even with a newer OpenSSL, which is
+why an explicit supported group list is necessary. Postfix has different
+behavior before and after 3.11; blindly applying one static list would override
+newer upstream defaults. See [PostgreSQL TLS settings](https://www.postgresql.org/docs/18/runtime-config-connection.html#GUC-SSL-GROUPS),
+[Postfix 3.10](https://www.postfix.org/announcements/postfix-3.10.0.html), and
+[Postfix 3.11](https://www.postfix.org/announcements/postfix-3.11.0.html).
+Dovecot documents the empty-list behavior in its
+[TLS settings](https://doc.dovecot.org/main/core/config/dict.html#ssl_curve_list).
+Squid's [group configuration implementation](https://github.com/squid-cache/squid/blob/v7/src/security/ServerOptions.cc)
+shows why specifying a single ECDH curve suppresses the library's other groups.
+
+### Verify deployed service handshakes
+
+Use the real hostname covered by the certificate, with a trusted CA or an
+explicit `-CAfile /path/to/your-ca.pem`. These checks verify transport only; they
+do not log into a database or mailbox. A successful session must report the
+hybrid group **and** successful certificate verification.
+
+```bash
+openssl s_client -connect db.example.com:5432 -starttls postgres \
+    -servername db.example.com -verify_hostname db.example.com -verify_return_error \
+    -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+
+openssl s_client -connect db.example.com:3306 -starttls mysql \
+    -servername db.example.com -verify_hostname db.example.com -verify_return_error \
+    -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+
+openssl s_client -connect mail.example.com:25 -starttls smtp \
+    -servername mail.example.com -verify_hostname mail.example.com -verify_return_error \
+    -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+
+openssl s_client -connect mail.example.com:993 \
+    -servername mail.example.com -verify_hostname mail.example.com -verify_return_error \
+    -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+```
+
+Also repeat without `-groups` to observe normal negotiation, and with
+`-groups X25519` to confirm the intended compatibility fallback. For outbound
+SMTP, use `posttls-finger` and inspect the logged negotiated group against a
+known supporting destination. A database query reporting only `TLSv1.3` or an
+AES cipher does not establish that hybrid key exchange was used.
+
+### GnuTLS and authentication limits
+
+GnuTLS builds can support hybrid groups without including them in `NORMAL`.
+Inspect the effective priority list with `gnutls-cli --priority NORMAL --list`;
+do not treat the existence of an algorithm in `gnutls-cli --list` as proof that
+Chrony or the DNS client uses it. Chrony restricts NTS to TLS 1.3 but uses its
+backend's priority policy. There is no portable Chrony configuration directive
+that turns on ML-KEM across GnuTLS and OpenSSL builds. This repository does not
+replace system-wide GnuTLS/OpenSSL policy, install experimental providers, or
+silently switch DNS/NTS implementations. Deployments using a GnuTLS build whose
+default groups omit hybrid PQ need an explicitly managed library policy and
+handshake verification. See [GnuTLS priority policy](https://gnutls.org/manual/html_node/Overriding-the-default-priority-string.html)
+and [Chrony's GnuTLS configuration](https://github.com/mlichvar/chrony/blob/master/tls_gnutls.c).
+
+Standard SSH identities, public TLS certificates, DKIM, DNSSEC, Secure Boot and
+TPM signatures remain subject to their own protocol and trust-chain support.
+They are not automatically converted to post-quantum signatures by these
+transport changes.
+
+### Reproduce the service transport tests
+
+The optional integration fixture starts disposable PostgreSQL, Postfix, Squid,
+MariaDB and Dovecot instances. It checks certificate verification, forced hybrid
+negotiation, normal client negotiation, classical TLS 1.3 fallback, and Squid's
+TLS 1.2 compatibility. It modifies mail configuration **inside the disposable
+container**; it refuses to run without an explicit container-test opt-in.
+Run from the repository root:
+
+```bash
+podman run --rm --network=private --shm-size=256m \
+    -e AAL_PQ_TEST_CONTAINER=1 -e LC_ALL=C \
+    -v "$PWD:/work:ro" -w /work docker.io/library/alpine:3.23 \
+    sh -c 'apk add --no-cache bash coreutils gawk grep sed openssl util-linux iproute2 postgresql18 postgresql18-client postfix dovecot squid mariadb mariadb-client && bash tests/integration/pq-services.sh'
+```
+
+This verifies the generated group policies against real TLS implementations,
+not a complete Arch installation or application login. It does not establish
+PQ support in an external CDN, mail relay, database connector or NTS provider.
+The regular `bash tests/run-tests.sh` suite tests capability detection, old
+versions, failed queries and template wiring without starting these services.
+
 ## Remaining deployment checks and limits
 
 - **Authentication:** hybrid KEX does not replace SSH host/user signatures, TLS
   certificate signatures, Secure Boot keys or TPM trust. Do not advertise this
   configuration as end-to-end post-quantum authentication.
-- **Other TLS services:** mail, PostgreSQL, MariaDB, authenticated time and DNS
-  use their own libraries and policies. No global `openssl.cnf` override or
-  third-party provider is installed. Check each endpoint before claiming PQ
-  coverage; TLS 1.2 does not provide these hybrid TLS 1.3 exchanges.
+- **Other TLS services:** use the service coverage table above and verify each
+  endpoint before claiming PQ coverage. TLS 1.2 does not provide these hybrid
+  TLS 1.3 exchanges. No global `openssl.cnf` override or third-party provider is
+  installed.
 - **WireGuard:** the existing per-peer random PSKs add symmetric protection;
   they are not ML-KEM key exchange. Protect PSKs/config backups and distribute
   them through an independently trusted channel. Transporting a PSK over a
@@ -122,7 +228,17 @@ standalone setups need separate verification.
 - [WireGuard protocol documentation](https://www.wireguard.com/protocol/):
   optional preshared-key mixing.
 
-## Validation for this change
+## Validation of the additional service policies
+
+All 14 regression suites passed. The host's two nginx checks were skipped
+because nginx is absent; both passed in the isolated container. ShellCheck
+passed for all changed shell scripts. The optional integration fixture passed
+certificate-verified hybrid, default-client and classical fallback handshakes
+against PostgreSQL 18.7, Postfix 3.10.15, Squid 7.6, MariaDB and Dovecot 2.4.5
+using OpenSSL 3.5.10. Squid's TLS 1.2 fallback also passed. These are container
+fixture results, not claims about any deployed server.
+
+## Validation of the initial SSH/nginx change
 
 - All 76 shell scripts passed `bash -n`; all 12 regression suites passed after
   updating the installer staging fixtures for the new helper. The host skipped

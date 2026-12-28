@@ -517,6 +517,10 @@ For example, a 4-core server with 1 SSD: `(4 * 2) + 1 = 9` connections per appli
 | `/var/lib/mysql-files/` | Restricted file operations directory |
 | `/etc/mysql/ssl/` | SSL certificates (if `--ssl` was used): certificates are world-readable (`0644`) so local clients can verify the server; `server-key.pem` is `mysql:mysql 0600`; `ca-key.pem` and `client-key.pem` are `root:root 0600` (copy the client key to the client that needs it, and move the CA key offline) |
 
+## Post-quantum transport
+
+The TLS configuration preserves the linked library's group defaults. OpenSSL 3.5+ can negotiate hybrid TLS 1.3 with compatible clients; check the actual handshake because TLS 1.3 or an AES cipher alone does not prove post-quantum agreement. Other TLS backends and connectors may differ. See the [service coverage and verification guide](../post-quantum/README.md#service-coverage-2026-12-28).
+
 ## References
 
 - [MariaDB Server Documentation](https://mariadb.com/kb/en/documentation/)

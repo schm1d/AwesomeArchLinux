@@ -262,6 +262,29 @@ pacman -Syu --noconfirm --needed postgresql
 PG_VER=$(postgres --version 2>&1 | awk '{print $NF; exit}' || echo "unknown")
 info "PostgreSQL version: $PG_VER"
 
+# PostgreSQL overrides OpenSSL's default groups, so a new libssl alone does
+# not enable hybrid key exchange. PostgreSQL 18+ accepts a group list; older
+# releases only accept one EC curve and cannot use this policy safely.
+postgres_tls_group_policy() {
+    local settings groups
+    settings=$(postgres --describe-config) || return 1
+    if ! awk '$1 == "ssl_groups" { found=1 } END { exit !found }' <<< "$settings"; then
+        echo "WARNING: PostgreSQL lacks ssl_groups; upgrade to 18+ for hybrid PQ TLS." >&2
+        return 0
+    fi
+    groups=$(openssl list -tls-groups -tls1_3 2>/dev/null) || groups=""
+    if tr ':,[:space:]' '\n' <<< "$groups" | grep -ixq X25519MLKEM768; then
+        printf "ssl_groups = 'X25519MLKEM768:X25519:prime256v1'\n"
+    else
+        echo "WARNING: Cannot confirm OpenSSL hybrid TLS support; retaining PostgreSQL's native groups." >&2
+    fi
+}
+
+PG_TLS_GROUP_POLICY=""
+if [[ "$ENABLE_SSL" == true ]]; then
+    PG_TLS_GROUP_POLICY=$(postgres_tls_group_policy) || err "Could not inspect PostgreSQL TLS group support"
+fi
+
 # =============================================================================
 # 2. INITIALIZE DATABASE
 # =============================================================================
@@ -473,6 +496,8 @@ ssl_key_file = '$PG_SSL_KEY'
 ssl_min_protocol_version = 'TLSv1.2'
 ssl_ciphers = 'HIGH:!aNULL:!MD5:!3DES:!RC4'
 ssl_prefer_server_ciphers = on
+# Hybrid PQ first when supported; classical clients remain compatible.
+$PG_TLS_GROUP_POLICY
 EOF
 else
     cat >> "$PG_CONF" <<'EOF'

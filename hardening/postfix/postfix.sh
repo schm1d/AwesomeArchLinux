@@ -342,6 +342,26 @@ POSTFIX_COMPATIBILITY_LEVEL="${BASH_REMATCH[1]}"
 readonly POSTFIX_COMPATIBILITY_LEVEL
 unset POSTFIX_VERSION
 
+# 3.10 first allowed empty lists to inherit OpenSSL's PQ-aware defaults.
+# 3.11+ has its own PQ-aware defaults, including SMTP middlebox workarounds.
+# Preserve those rather than replacing them with a static curve allowlist.
+postfix_tls_group_policy() {
+    local version="$1" major minor
+    [[ "$version" =~ ^([0-9]+)\.([0-9]+)$ ]] || return 1
+    major=$((10#${BASH_REMATCH[1]})); minor=$((10#${BASH_REMATCH[2]}))
+    if (( major > 3 || (major == 3 && minor >= 11) )); then
+        echo '# Use native Postfix PQ-aware group defaults (supporting OpenSSL required).'
+    elif (( major == 3 && minor == 10 )); then
+        printf '%s\n' '# Inherit OpenSSL groups, including hybrid PQ on OpenSSL 3.5+.' \
+            'tls_eecdh_auto_curves =' 'tls_ffdhe_auto_groups ='
+    else
+        echo 'WARNING: Upgrade Postfix to 3.10+ and OpenSSL to 3.5+ for hybrid PQ TLS.' >&2
+        echo '# Older Postfix: retain native groups; hybrid PQ is not configured.'
+    fi
+}
+POSTFIX_GROUP_POLICY=$(postfix_tls_group_policy "$POSTFIX_COMPATIBILITY_LEVEL") || \
+    err "Could not select Postfix TLS group policy"
+
 # =============================================================================
 # 2. STOP AND MASK COMPETING MTAs
 # =============================================================================
@@ -518,6 +538,8 @@ smtpd_tls_mandatory_ciphers = high
 smtpd_tls_mandatory_exclude_ciphers = aNULL, MD5, DES, 3DES, RC4, eNULL
 smtpd_tls_exclude_ciphers = aNULL, MD5, DES, 3DES, RC4, eNULL
 tls_high_cipherlist = ${TLS_CIPHERS}
+# Group selection applies to both SMTP client and server.
+${POSTFIX_GROUP_POLICY}
 smtpd_tls_loglevel = 1
 
 # --- TLS outbound (smtp) ---
@@ -1011,6 +1033,8 @@ crypt_global_private_key main {
 # TLS-only IMAP. TLS 1.3 suites remain restricted to AEAD algorithms.
 ssl = required
 ssl_min_protocol = TLSv1.2
+# Empty means linked OpenSSL defaults, including hybrid PQ on OpenSSL 3.5+.
+ssl_curve_list =
 ssl_cipher_list = ${TLS_CIPHERS}
 ssl_cipher_suites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256
 ssl_server {

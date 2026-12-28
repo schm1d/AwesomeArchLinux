@@ -411,6 +411,10 @@ systemctl restart rspamd
 | `/etc/systemd/system/*.service.d/hardening.conf` | systemd hardening (4 services) |
 | `/etc/tmpfiles.d/opendkim.conf` | Runtime directory for OpenDKIM |
 
+## Post-quantum transport
+
+Postfix 3.10 inherits OpenSSL's group defaults by clearing both legacy group lists; 3.11+ keeps its native PQ-aware defaults. Dovecot explicitly uses the linked library's default group list. With OpenSSL 3.5+ and compatible peers this enables hybrid TLS 1.3 for SMTP/IMAP, including outgoing SMTP. Classical peers remain compatible; older Postfix versions warn that an upgrade is required. See the [service coverage and verification guide](../post-quantum/README.md#service-coverage-2026-12-28).
+
 ## References
 
 - [Postfix Documentation](https://www.postfix.org/documentation.html)
